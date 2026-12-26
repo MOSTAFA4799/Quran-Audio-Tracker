@@ -19,9 +19,10 @@ class RecordingFields(forms.ModelForm):
 
     class Meta:
         model = Recording
-        fields = ["surah", "start_ayah", "end_ayah", "title", "recorded_on", "notes"]
+        fields = ["surah", "start_ayah", "end_ayah", "title", "recorded_on", "notes", "is_public"]
         labels = {"start_ayah": "من الآية", "end_ayah": "إلى الآية", "title": "عنوان (اختياري)",
-                  "recorded_on": "تاريخ التسجيل (اختياري)", "notes": "ملاحظات (اختياري)"}
+                  "recorded_on": "تاريخ التسجيل (اختياري)", "notes": "ملاحظات (اختياري)",
+                  "is_public": "نشر في صفحة الاستماع العامة (صدقة جارية)"}
         widgets = {
             "recorded_on": forms.DateInput(attrs={"type": "date"}),
             "notes": forms.Textarea(attrs={"rows": 3}),
@@ -48,7 +49,7 @@ class RecordingFields(forms.ModelForm):
 class UploadForm(RecordingFields):
     audio = forms.FileField(label="ملف الصوت (MP3)")
 
-    field_order = ["audio", "surah", "start_ayah", "end_ayah", "title", "recorded_on", "notes"]
+    field_order = ["audio", "surah", "start_ayah", "end_ayah", "title", "recorded_on", "notes", "is_public"]
 
     def clean_audio(self):
         f = self.cleaned_data["audio"]
@@ -82,3 +83,23 @@ class UploadForm(RecordingFields):
 
 class EditForm(RecordingFields):
     pass
+
+
+class ProcessForm(forms.Form):
+    preset = forms.ChoiceField(
+        label="نوع التحسين",
+        choices=[("clean", "تنقية فقط: إزالة الضوضاء وضبط مستوى الصوت"),
+                 ("room", "تنقية + صدى خفيف جداً (اختياري)")],
+        widget=forms.RadioSelect,
+        initial="clean",
+    )
+    confirm_room = forms.BooleanField(
+        required=False,
+        label="سمعتُ النتيجة وتأكدتُ أن الصدى لا يكرر حرفاً ولا يطمس مخارج الحروف",
+    )
+
+    def clean(self):
+        data = super().clean()
+        if data.get("preset") == "room" and not data.get("confirm_room"):
+            raise ValidationError("أكّد أنك ستراجع الأثر على الحروف قبل اختيار الصدى.")
+        return data

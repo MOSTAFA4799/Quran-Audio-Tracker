@@ -1,0 +1,38 @@
+{% extends "tracker/base.html" %}
+{% block title %}تحسين الصوت{% endblock %}
+{% block content %}
+<a class="text-teal" href="{% url 'surah_detail' rec.surah %}">← {{ rec.surah_obj.name_ar }}</a>
+<h1 class="mt-2 text-2xl font-bold">تحسين الصوت · {{ rec.surah_obj.name_ar }} <span class="num">{{ rec.start_ayah }}–{{ rec.end_ayah }}</span></h1>
+
+<section class="card mt-4 max-w-xl">
+  <h2 class="font-bold">الأصل</h2>
+  <audio class="mt-2 w-full" controls preload="none" src="{{ orig_url }}"></audio>
+  <p class="mt-2 text-sm text-navy/70">الملف الأصلي لا يتغير أبداً.</p>
+</section>
+
+{% if proc_url %}
+<section class="card mt-4 max-w-xl">
+  <h2 class="font-bold">النسخة المحسّنة ({% if rec.processing_preset == "room" %}تنقية + صدى خفيف{% else %}تنقية{% endif %})</h2>
+  <audio class="mt-2 w-full" controls preload="none" src="{{ proc_url }}"></audio>
+  <p class="mt-2 text-sm">المُشغَّل الآن: <strong>{% if rec.play_processed %}المحسّنة{% else %}الأصلية{% endif %}</strong></p>
+  <form method="post" action="{% url 'recording_version' rec.pk %}" class="mt-3 flex flex-wrap gap-2">{% csrf_token %}
+    {% if rec.play_processed %}<button class="btn-quiet" name="action" value="use_original">استخدم الأصلية</button>
+    {% else %}<button class="btn" name="action" value="use_processed">اعتمد المحسّنة</button>{% endif %}
+    <button class="btn-quiet" name="action" value="drop_processed">احذف المحسّنة</button>
+  </form>
+</section>
+{% endif %}
+
+<form method="post" class="card field mt-4 max-w-xl space-y-4">{% csrf_token %}
+  <h2 class="font-bold">{% if proc_url %}إعادة التحسين{% else %}تحسين جديد{% endif %}</h2>
+  {% if not ffmpeg %}<p class="rounded-xl bg-tint p-3">ffmpeg غير مثبّت على هذا الجهاز، فالتحسين غير متاح.</p>{% endif %}
+  {{ form.non_field_errors }}
+  <div class="space-y-2">{% for radio in form.preset %}<label class="!mb-0 flex items-start gap-3 font-normal">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>{% endfor %}</div>
+  <div class="rounded-xl bg-tint p-4 text-sm leading-relaxed">
+    الصدى اختياري وخفيف جداً بتأخير قصير لا يسمح بتكرار الحرف. اختلف العلماء في حكم المؤثرات على التلاوة، فاسمع النتيجة جيداً واسأل من تثق بعلمه قبل نشرها.
+    <label class="mt-3 flex items-start gap-3 font-normal !mb-0">{{ form.confirm_room }}<span>{{ form.confirm_room.label }}</span></label>
+  </div>
+  <button class="btn w-full" type="submit"{% if not ffmpeg %} disabled{% endif %}>ابدأ التحسين</button>
+  <p class="text-sm text-navy/60">قد تستغرق المعالجة دقيقة أو أكثر حسب طول التسجيل.</p>
+</form>
+{% endblock %}

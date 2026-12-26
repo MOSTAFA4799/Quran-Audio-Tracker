@@ -1,0 +1,55 @@
+{% extends "tracker/public_base.html" %}{% load static %}
+{% block title %}{{ s.name_ar }}{% endblock %}
+{% block content %}
+<a class="text-teal" href="{% url 'listen_home' %}">← كل السور</a>
+<header class="mt-2 flex flex-wrap items-end justify-between gap-3">
+  <div>
+    <h1 class="text-3xl font-bold">{{ s.name_ar }}</h1>
+    <p class="text-navy/70">{{ s.place_ar }} · المتاح <span class="num">{{ done }}</span> من <span class="num">{{ s.count }}</span> آية{% if reciter %} · {{ reciter }}{% endif %}</p>
+  </div>
+  <button type="button" id="play-all" class="btn">تشغيل بالترتيب</button>
+</header>
+<section class="card mt-5">
+  {% include "tracker/_strip.html" with label=s.name_ar %}
+  <div class="mt-1 flex justify-between text-xs text-navy/60"><span class="num">1</span><span class="num">{{ s.count }}</span></div>
+</section>
+
+<ol id="tracks" class="mt-5 space-y-3">
+  {% for r in recs %}
+  <li class="card flex items-center gap-4" data-src="{% url 'listen_audio' r.pk %}" data-label="{{ s.name_ar }} {{ r.start_ayah }}-{{ r.end_ayah }}">
+    <button type="button" class="track-play btn !min-h-[48px] !w-12 !px-0" aria-label="تشغيل الآيات {{ r.start_ayah }} إلى {{ r.end_ayah }}">▶</button>
+    <div class="min-w-0 flex-1">
+      <p class="font-bold">{% if r.title %}{{ r.title }} · {% endif %}الآيات <span class="num">{{ r.start_ayah }}–{{ r.end_ayah }}</span></p>
+      {% if r.notes %}<p class="truncate text-sm text-navy/70">{{ r.notes }}</p>{% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+
+<div id="dock" class="fixed inset-x-0 bottom-0 z-20 hidden border-t border-white/10 bg-navy p-3 text-white">
+  <div class="mx-auto max-w-3xl">
+    <p id="now" class="mb-2 text-sm text-aqua"></p>
+    <audio id="player" class="w-full" controls preload="none"></audio>
+    <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
+      <button type="button" id="prev" class="rounded-lg bg-white/10 px-3 py-2">السابق</button>
+      <button type="button" id="next" class="rounded-lg bg-white/10 px-3 py-2">التالي</button>
+      <label class="flex items-center gap-1">السرعة
+        <select id="speed" class="rounded-lg bg-white/10 px-2 py-2 text-white">
+          <option class="text-navy" value="0.75">0.75</option><option class="text-navy" value="1" selected>1</option>
+          <option class="text-navy" value="1.25">1.25</option><option class="text-navy" value="1.5">1.5</option>
+        </select></label>
+      <label class="flex items-center gap-1">التكرار
+        <select id="repeat" class="rounded-lg bg-white/10 px-2 py-2 text-white">
+          <option class="text-navy" value="off">بدون</option><option class="text-navy" value="one">الحالي</option><option class="text-navy" value="all">الكل</option>
+        </select></label>
+      <label class="flex items-center gap-1">مؤقّت النوم
+        <select id="sleep" class="rounded-lg bg-white/10 px-2 py-2 text-white">
+          <option class="text-navy" value="0">إيقاف</option><option class="text-navy" value="15">15 دقيقة</option>
+          <option class="text-navy" value="30">30 دقيقة</option><option class="text-navy" value="60">60 دقيقة</option>
+        </select></label>
+    </div>
+  </div>
+</div>
+<div class="h-48"></div>
+<script src="{% static 'tracker/js/player.js' %}" defer></script>
+{% endblock %}

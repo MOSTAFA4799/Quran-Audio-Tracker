@@ -48,3 +48,13 @@ Later ideas: show the mushaf page with `quran-engine`, import in bulk, backup/ex
    `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`. The endpoint is the account S3 URL without the bucket name.
 2. `pip install -r requirements-r2.txt`
 3. Keep the bucket private (no public access, no custom domain). Playback uses short-lived presigned URLs.
+
+## Public listening and audio enhancement
+- Recordings are private by default. Tick "نشر في صفحة الاستماع العامة" on a recording to show it at `/listen/`
+  (no login; only title, surah, ayah range, notes and the audio are exposed). Untick to take it down.
+- "تحسين الصوت" (needs `ffmpeg` installed): makes a separate enhanced MP3 (noise reduction + loudness levelling).
+  An optional very light room ambience (delays under 80 ms) is available; it is off by default and needs a confirmation
+  that you listened and no letter is repeated or blurred. Scholars differ on effects on recitation, so ask a scholar you trust.
+  The original is never changed; you choose which version plays.
+- Set `RECITER_NAME` in `.env` to show your name on the public pages.
+- Install ffmpeg on Windows: `winget install Gyan.FFmpeg`, then reopen PowerShell.

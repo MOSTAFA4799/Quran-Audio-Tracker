@@ -143,6 +143,8 @@ if R2_BUCKET:
 else:
     PRIVATE_AUDIO_BACKEND = "local"
 
+RECITER_NAME = os.environ.get("RECITER_NAME", "")
+
 # --- Auth ------------------------------------------------------------------
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "dashboard"
