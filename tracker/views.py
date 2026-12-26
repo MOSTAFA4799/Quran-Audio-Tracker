@@ -244,7 +244,11 @@ def recording_enhance(request, pk):
         preset = form.cleaned_data["preset"]
         try:
             with rec.audio.open("rb") as src:
-                data = audiofx.process(src, preset)
+                data = audiofx.process(
+                    src, preset,
+                    trim_start=form.cleaned_data.get("trim_start"), trim_end=form.cleaned_data.get("trim_end"),
+                    fade_in=form.cleaned_data.get("fade_in"), fade_out=form.cleaned_data.get("fade_out"),
+                )
         except audiofx.AudioFxError as exc:
             messages.error(request, str(exc))
         else:
@@ -254,7 +258,7 @@ def recording_enhance(request, pk):
             rec.processing_preset = preset
             rec.play_processed = False  # the owner listens first, then chooses
             rec.save()
-            messages.success(request, "تم إنشاء النسخة المحسّنة. اسمعها وقارنها بالأصلية ثم اختر.")
+            messages.success(request, "تم إنشاء النسخة المحرَّرة. اسمعها وقارنها بالأصلية ثم اختر.")
             return redirect("recording_enhance", pk=rec.pk)
     ctx = {"form": form, "rec": rec, "ffmpeg": audiofx.available(),
            "orig_url": _signed_audio_url(rec, request.user, "original")}

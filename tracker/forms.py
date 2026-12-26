@@ -88,11 +88,16 @@ class EditForm(RecordingFields):
 class ProcessForm(forms.Form):
     preset = forms.ChoiceField(
         label="نوع التحسين",
-        choices=[("clean", "تنقية فقط: إزالة الضوضاء وضبط مستوى الصوت"),
+        choices=[("none", "بدون مؤثرات: قص وتلاشي فقط"),
+                 ("clean", "تنقية: إزالة الضوضاء وضبط مستوى الصوت"),
                  ("room", "تنقية + صدى خفيف جداً (اختياري)")],
         widget=forms.RadioSelect,
         initial="clean",
     )
+    trim_start = forms.FloatField(required=False, min_value=0, max_value=3600, label="بداية المقطع (ثانية)")
+    trim_end = forms.FloatField(required=False, min_value=0, max_value=3600, label="نهاية المقطع (ثانية)")
+    fade_in = forms.FloatField(required=False, min_value=0, max_value=30, label="تلاشي الدخول (ثانية)")
+    fade_out = forms.FloatField(required=False, min_value=0, max_value=30, label="تلاشي الخروج (ثانية)")
     confirm_room = forms.BooleanField(
         required=False,
         label="سمعتُ النتيجة وتأكدتُ أن الصدى لا يكرر حرفاً ولا يطمس مخارج الحروف",
@@ -102,4 +107,7 @@ class ProcessForm(forms.Form):
         data = super().clean()
         if data.get("preset") == "room" and not data.get("confirm_room"):
             raise ValidationError("أكّد أنك ستراجع الأثر على الحروف قبل اختيار الصدى.")
+        start, end = data.get("trim_start"), data.get("trim_end")
+        if start is not None and end is not None and end <= start:
+            raise ValidationError("نهاية المقطع يجب أن تكون بعد بدايته.")
         return data
