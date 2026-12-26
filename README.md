@@ -42,3 +42,9 @@ npm install && ./static_src/build.sh     # rebuild Tailwind CSS (committed outpu
 python tools/build_quran_data.py path/to/hafs.json   # regenerate Quran structure data
 ```
 Later ideas: show the mushaf page with `quran-engine`, import in bulk, backup/export.
+
+## Cloudflare R2 setup
+1. Copy `.env.example` to `.env` (the app reads it automatically; it is git-ignored) and fill `R2_BUCKET`,
+   `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`. The endpoint is the account S3 URL without the bucket name.
+2. `pip install -r requirements-r2.txt`
+3. Keep the bucket private (no public access, no custom domain). Playback uses short-lived presigned URLs.
