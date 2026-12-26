@@ -188,6 +188,8 @@ def stream_audio(request, token):
     if data.get("u") != request.user.pk:
         raise Http404
     rec = get_object_or_404(Recording, pk=data["r"], owner=request.user)
+    if not rec.audio:
+        raise Http404
 
     if settings.PRIVATE_AUDIO_BACKEND == "r2":
         return HttpResponseRedirect(rec.audio.storage.url(rec.audio.name))

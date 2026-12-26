@@ -67,6 +67,7 @@ class UploadForm(RecordingFields):
         rec = super().save(commit=False)
         rec.owner = owner
         f = self.cleaned_data["audio"]
+        rec.audio = f  # not a ModelForm field, so it must be assigned explicitly
         digest = hashlib.sha256()
         for chunk in f.chunks():
             digest.update(chunk)

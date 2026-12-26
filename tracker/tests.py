@@ -150,6 +150,9 @@ class UploadTests(BaseCase):
         self.assertEqual((rec.owner, rec.surah, rec.start_ayah, rec.end_ayah), (self.alice, 2, 1, 50))
         self.assertEqual(len(rec.sha256), 64)
         self.assertNotIn("a.mp3", rec.audio.name)
+        self.assertTrue(rec.audio.name)
+        self.assertEqual(Path(rec.audio.path).read_bytes(), MP3)
+        self.client.get(reverse("surah_detail", args=[2]))  # renders the player without error
 
     def test_rejects_non_mp3(self):
         self.assertEqual(self.post(SimpleUploadedFile("a.mp3", b"<html>not audio</html>")).status_code, 200)
