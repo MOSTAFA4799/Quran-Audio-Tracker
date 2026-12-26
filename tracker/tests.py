@@ -305,3 +305,52 @@ class EnhanceTests(BaseCase):
         import re
         delays = re.search(r"aecho=[\d.]+:[\d.]+:([\d|]+):", audiofx.PRESETS["room"]).group(1).split("|")
         self.assertTrue(all(int(d) < 80 for d in delays))
+
+
+def probe_duration(data):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-"],
+                         input=data, capture_output=True, check=True)
+    return float(out.stdout)
+
+
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class TrimTests(TestCase):
+    def setUp(self):
+        import io
+        self.data = make_real_mp3(6)
+        self.io = io
+
+    def run_fx(self, preset="none", **kw):
+        return audiofx.process(self.io.BytesIO(self.data), preset, **kw)
+
+    def test_trim_keeps_selected_part(self):
+        out = self.run_fx(trim_start=1, trim_end=4)
+        self.assertAlmostEqual(probe_duration(out), 3.0, delta=0.2)
+
+    def test_fades_and_preset_do_not_change_length(self):
+        out = self.run_fx("clean", trim_start=0.5, trim_end=3.5, fade_in=0.5, fade_out=0.5)
+        self.assertAlmostEqual(probe_duration(out), 3.0, delta=0.25)
+
+    def test_rejects_bad_parameters(self):
+        for kw in ({"trim_start": 4, "trim_end": 2}, {"trim_start": 99}, {"fade_in": 4, "fade_out": 4, "trim_end": 3}):
+            with self.assertRaises(audiofx.AudioFxError):
+                self.run_fx(**kw)
+
+    def test_none_preset_without_edits_still_works(self):
+        self.assertAlmostEqual(probe_duration(self.run_fx()), 6.0, delta=0.2)
+
+
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class EditorViewTests(BaseCase):
+    def test_trim_via_form(self):
+        data = make_real_mp3(6)
+        rec = Recording.objects.create(owner=self.alice, surah=1, start_ayah=1, end_ayah=7,
+                                       audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data))
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("recording_enhance", args=[rec.pk]),
+                             {"preset": "none", "trim_start": "1", "trim_end": "3.5", "fade_in": "0.3"})
+        self.assertEqual(r.status_code, 302)
+        rec.refresh_from_db()
+        self.assertAlmostEqual(probe_duration(Path(rec.processed_audio.path).read_bytes()), 2.5, delta=0.25)
+        bad = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "none", "trim_start": "5", "trim_end": "2"})
+        self.assertEqual(bad.status_code, 200)

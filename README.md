@@ -52,7 +52,7 @@ Later ideas: show the mushaf page with `quran-engine`, import in bulk, backup/ex
 ## Public listening and audio enhancement
 - Recordings are private by default. Tick "نشر في صفحة الاستماع العامة" on a recording to show it at `/listen/`
   (no login; only title, surah, ayah range, notes and the audio are exposed). Untick to take it down.
-- "تحسين الصوت" (needs `ffmpeg` installed): makes a separate enhanced MP3 (noise reduction + loudness levelling).
+- "محرر الصوت" (needs `ffmpeg` installed): waveform editor, drag to trim, fade in/out, and optional noise reduction + loudness levelling. It makes a separate MP3.
   An optional very light room ambience (delays under 80 ms) is available; it is off by default and needs a confirmation
   that you listened and no letter is repeated or blurred. Scholars differ on effects on recitation, so ask a scholar you trust.
   The original is never changed; you choose which version plays.

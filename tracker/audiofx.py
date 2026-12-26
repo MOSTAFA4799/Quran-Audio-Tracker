@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 PRESETS = {
+    "none": "",
     "clean": "highpass=f=70,afftdn=nr=10:nf=-40,loudnorm=I=-16:TP=-1.5:LRA=11",
     "room": "highpass=f=70,afftdn=nr=10:nf=-40,aecho=0.9:0.9:30|55:0.10|0.06,loudnorm=I=-16:TP=-1.5:LRA=11",
 }
@@ -38,8 +39,11 @@ def _duration(path):
         raise AudioFxError("تعذّر قراءة الملف الصوتي.")
 
 
-def process(source_file, preset):
-    """Return bytes of the enhanced MP3 made from a file-like object."""
+def process(source_file, preset, trim_start=None, trim_end=None, fade_in=0.0, fade_out=0.0):
+    """Return bytes of the edited MP3 made from a file-like object.
+
+    trim_start/trim_end are seconds within the original; fades are seconds inside the kept part.
+    """
     if preset not in PRESETS:
         raise AudioFxError("إعداد غير معروف.")
     if not available():
@@ -51,8 +55,24 @@ def process(source_file, preset):
                 fh.write(chunk)
         if _duration(src) > MAX_SECONDS:
             raise AudioFxError("الملف أطول من ساعة.")
-        cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(src), "-vn", "-af", PRESETS[preset],
-               "-c:a", "libmp3lame", "-q:a", "2", str(dst)]
+        duration = _duration(src)
+        start = max(float(trim_start or 0), 0.0)
+        end = min(float(trim_end), duration) if trim_end else duration
+        if start >= end or start >= duration:
+            raise AudioFxError("حدود القص غير صحيحة.")
+        length = end - start
+        fade_in, fade_out = float(fade_in or 0), float(fade_out or 0)
+        if fade_in < 0 or fade_out < 0 or fade_in + fade_out > length:
+            raise AudioFxError("مدة التلاشي أطول من المقطع.")
+        filters = [PRESETS[preset]] if PRESETS[preset] else []
+        if fade_in:
+            filters.append(f"afade=t=in:st=0:d={fade_in:.3f}")
+        if fade_out:
+            filters.append(f"afade=t=out:st={length - fade_out:.3f}:d={fade_out:.3f}")
+        cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(src), "-vn", "-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
+        if filters:
+            cmd += ["-af", ",".join(filters)]
+        cmd += ["-c:a", "libmp3lame", "-q:a", "2", str(dst)]
         try:
             run = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
         except subprocess.TimeoutExpired:
