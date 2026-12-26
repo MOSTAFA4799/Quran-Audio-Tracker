@@ -6,13 +6,15 @@ from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.cache import cache
+from django.core.files.base import ContentFile
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import quran
-from .forms import EditForm, UploadForm
+from . import audiofx
+from .forms import EditForm, ProcessForm, UploadForm
 from .models import Recording
 from .services import Coverage
 
@@ -52,8 +54,8 @@ def _rows(cov, surah_list):
     return [{"s": s, "p": cov.surah(s.number), "n": cov.counts.get(s.number, 0)} for s in surah_list]
 
 
-def _signed_audio_url(rec, user):
-    token = signing.dumps({"r": rec.pk, "u": user.pk}, salt=AUDIO_SALT)
+def _signed_audio_url(rec, user, version=None):
+    token = signing.dumps({"r": rec.pk, "u": user.pk, "v": version or "active"}, salt=AUDIO_SALT)
     return reverse("audio", args=[token])
 
 
@@ -167,7 +169,7 @@ def recording_delete(request, pk):
     rec = get_object_or_404(Recording, pk=pk, owner=request.user)
     if request.method == "POST":
         number = rec.surah
-        rec.audio.delete(save=False)
+        rec.delete_files()
         rec.delete()
         messages.success(request, "تم حذف التسجيل.")
         return redirect("surah_detail", number=number)
@@ -177,25 +179,14 @@ def recording_delete(request, pk):
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)$")
 
 
-@login_required
-@require_GET
-def stream_audio(request, token):
-    """Serve one recording: needs login, a fresh signed token issued to this user, and ownership."""
-    try:
-        data = signing.loads(token, salt=AUDIO_SALT, max_age=settings.AUDIO_URL_TTL_SECONDS)
-    except signing.BadSignature:
-        raise Http404
-    if data.get("u") != request.user.pk:
-        raise Http404
-    rec = get_object_or_404(Recording, pk=data["r"], owner=request.user)
-
+def _serve_file(request, fieldfile):
+    """Stream one stored audio file with Range support (needed for seeking on phones)."""
     if settings.PRIVATE_AUDIO_BACKEND == "r2":
-        return HttpResponseRedirect(rec.audio.storage.url(rec.audio.name))
+        return HttpResponseRedirect(fieldfile.storage.url(fieldfile.name))
 
-    path = rec.audio.path
-    size = rec.audio.size
-    headers = {"Accept-Ranges": "bytes", "Content-Type": "audio/mpeg", "Content-Disposition": "inline",
-               "Cache-Control": "private, no-store"}
+    path = fieldfile.path
+    size = fieldfile.size
+    headers = {"Accept-Ranges": "bytes", "Content-Type": "audio/mpeg", "Content-Disposition": "inline"}
     m = _RANGE.match(request.headers.get("Range", ""))
     if m and (m.group(1) or m.group(2)):
         if m.group(1):
@@ -220,4 +211,113 @@ def stream_audio(request, token):
         resp["Content-Length"] = str(size)
     for k, v in headers.items():
         resp[k] = v
+    return resp
+
+
+@login_required
+@require_GET
+def stream_audio(request, token):
+    """Serve one recording: needs login, a fresh signed token issued to this user, and ownership."""
+    try:
+        data = signing.loads(token, salt=AUDIO_SALT, max_age=settings.AUDIO_URL_TTL_SECONDS)
+    except signing.BadSignature:
+        raise Http404
+    if data.get("u") != request.user.pk:
+        raise Http404
+    rec = get_object_or_404(Recording, pk=data["r"], owner=request.user)
+    version = data.get("v", "active")
+    f = {"original": rec.audio, "processed": rec.processed_audio}.get(version, rec.active_audio)
+    if not f:
+        raise Http404
+    resp = _serve_file(request, f)
+    resp["Cache-Control"] = "private, no-store"
+    return resp
+
+
+# --- enhancement ----------------------------------------------------------------
+@login_required
+@require_http_methods(["GET", "POST"])
+def recording_enhance(request, pk):
+    rec = get_object_or_404(Recording, pk=pk, owner=request.user)
+    form = ProcessForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        preset = form.cleaned_data["preset"]
+        try:
+            with rec.audio.open("rb") as src:
+                data = audiofx.process(src, preset)
+        except audiofx.AudioFxError as exc:
+            messages.error(request, str(exc))
+        else:
+            if rec.processed_audio:
+                rec.processed_audio.delete(save=False)
+            rec.processed_audio.save("x.mp3", ContentFile(data), save=False)
+            rec.processing_preset = preset
+            rec.play_processed = False  # the owner listens first, then chooses
+            rec.save()
+            messages.success(request, "تم إنشاء النسخة المحسّنة. اسمعها وقارنها بالأصلية ثم اختر.")
+            return redirect("recording_enhance", pk=rec.pk)
+    ctx = {"form": form, "rec": rec, "ffmpeg": audiofx.available(),
+           "orig_url": _signed_audio_url(rec, request.user, "original")}
+    if rec.processed_audio:
+        ctx["proc_url"] = _signed_audio_url(rec, request.user, "processed")
+    return render(request, "tracker/enhance.html", ctx)
+
+
+@login_required
+@require_POST
+def recording_version(request, pk):
+    """Choose which version is played: action=use_processed, use_original or drop_processed."""
+    rec = get_object_or_404(Recording, pk=pk, owner=request.user)
+    action = request.POST.get("action")
+    if action == "use_processed" and rec.processed_audio:
+        rec.play_processed = True
+    elif action == "use_original":
+        rec.play_processed = False
+    elif action == "drop_processed":
+        if rec.processed_audio:
+            rec.processed_audio.delete(save=False)
+        rec.processed_audio = ""
+        rec.processing_preset = ""
+        rec.play_processed = False
+    else:
+        raise Http404
+    rec.save()
+    messages.success(request, "تم الحفظ.")
+    return redirect("recording_enhance", pk=rec.pk)
+
+
+# --- public listening (no login; only recordings the owner chose to publish) ----------
+def listen_home(request):
+    public = Recording.objects.filter(is_public=True)
+    counts = {}
+    for surah, n in public.values_list("surah", "id"):
+        counts[surah] = counts.get(surah, 0) + 1
+    rows = [{"s": s, "n": counts[s.number]} for s in quran.surahs() if s.number in counts]
+    return render(request, "tracker/listen_home.html", {"rows": rows, "total": sum(counts.values()),
+                                                        "reciter": settings.RECITER_NAME})
+
+
+def listen_surah(request, number):
+    if not 1 <= number <= 114:
+        raise Http404
+    s = quran.get_surah(number)
+    recs = list(Recording.objects.filter(is_public=True, surah=number).order_by("start_ayah", "created_at"))
+    if not recs:
+        raise Http404
+    bits = bytearray(s.count)
+    for r in recs:
+        bits[r.start_ayah - 1 : r.end_ayah] = b"\x01" * r.ayah_total
+    cells = [{"n": i, "on": bool(b)} for i, b in enumerate(bits, 1)]
+    return render(request, "tracker/listen_surah.html", {"s": s, "recs": recs, "cells": cells,
+                                                         "done": sum(bits), "reciter": settings.RECITER_NAME})
+
+
+@require_GET
+def listen_audio(request, pk):
+    rec = get_object_or_404(Recording, pk=pk, is_public=True)
+    f = rec.active_audio
+    if not f:
+        raise Http404
+    resp = _serve_file(request, f)
+    resp["Cache-Control"] = "public, max-age=300"
     return resp

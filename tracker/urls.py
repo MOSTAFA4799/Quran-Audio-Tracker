@@ -16,5 +16,10 @@ urlpatterns = [
     path("upload/", views.upload, name="upload"),
     path("recordings/<int:pk>/edit/", views.recording_edit, name="recording_edit"),
     path("recordings/<int:pk>/delete/", views.recording_delete, name="recording_delete"),
+    path("recordings/<int:pk>/enhance/", views.recording_enhance, name="recording_enhance"),
+    path("recordings/<int:pk>/version/", views.recording_version, name="recording_version"),
+    path("listen/", views.listen_home, name="listen_home"),
+    path("listen/surah/<int:number>/", views.listen_surah, name="listen_surah"),
+    path("listen/audio/<int:pk>/", views.listen_audio, name="listen_audio"),
     path("audio/<str:token>/", views.stream_audio, name="audio"),
 ]

@@ -149,7 +149,10 @@ class UploadTests(BaseCase):
         rec = Recording.objects.get()
         self.assertEqual((rec.owner, rec.surah, rec.start_ayah, rec.end_ayah), (self.alice, 2, 1, 50))
         self.assertEqual(len(rec.sha256), 64)
-        self.assertNotIn("a.mp3", rec.audio.name)
+        self.assertNotEqual(Path(rec.audio.name).name, "a.mp3")  # random name, not the upload name
+        self.assertTrue(rec.audio.name)
+        self.assertEqual(Path(rec.audio.path).read_bytes(), MP3)
+        self.client.get(reverse("surah_detail", args=[2]))  # renders the player without error
 
     def test_rejects_non_mp3(self):
         self.assertEqual(self.post(SimpleUploadedFile("a.mp3", b"<html>not audio</html>")).status_code, 200)
@@ -183,3 +186,122 @@ class LoginTests(BaseCase):
         r = self.client.get(reverse("login"))
         self.assertIn("default-src 'self'", r["Content-Security-Policy"])
         self.assertEqual(r["X-Frame-Options"], "DENY")
+
+
+import hashlib
+import subprocess
+import unittest
+
+from . import audiofx
+
+
+def make_real_mp3(seconds=2):
+    out = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency=300:duration={seconds}",
+         "-c:a", "libmp3lame", "-f", "mp3", "-"], capture_output=True, check=True)
+    return out.stdout
+
+
+class PublicListeningTests(BaseCase):
+    def test_only_published_recordings_are_visible(self):
+        pub = self.make(self.alice, 1, 1, 3)
+        priv = self.make(self.alice, 2, 1, 5)
+        pub.is_public = True
+        pub.save()
+        r = self.client.get(reverse("listen_home"))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "الفَاتِحة")
+        self.assertNotContains(r, "البَقَرَة")
+        self.assertEqual(self.client.get(reverse("listen_surah", args=[1])).status_code, 200)
+        self.assertEqual(self.client.get(reverse("listen_surah", args=[2])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("listen_audio", args=[pub.pk])).status_code, 200)
+        self.assertEqual(self.client.get(reverse("listen_audio", args=[priv.pk])).status_code, 404)
+
+    def test_public_page_exposes_no_private_fields(self):
+        rec = self.make(self.alice, 1, 1, 3)
+        rec.is_public, rec.notes, rec.original_name = True, "ملاحظة", "secret-name.mp3"
+        rec.save()
+        body = self.client.get(reverse("listen_surah", args=[1])).content.decode()
+        self.assertNotIn("secret-name", body)
+        self.assertNotIn("alice", body)
+        self.assertNotIn(rec.sha256 or "zzz", body)
+
+    def test_publish_flag_is_opt_in_on_upload(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1,
+                                                 "start_ayah": 1, "end_ayah": 7})
+        self.assertEqual(r.status_code, 302)
+        self.assertFalse(Recording.objects.get().is_public)
+
+
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class EnhanceTests(BaseCase):
+    def real(self, owner):
+        data = make_real_mp3()
+        return Recording.objects.create(owner=owner, surah=1, start_ayah=1, end_ayah=7,
+                                        audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data)), data
+
+    def test_clean_creates_copy_and_keeps_original(self):
+        rec, data = self.real(self.alice)
+        before = hashlib.sha256(Path(rec.audio.path).read_bytes()).hexdigest()
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
+        self.assertEqual(r.status_code, 302)
+        rec.refresh_from_db()
+        self.assertTrue(rec.processed_audio)
+        self.assertEqual(rec.processing_preset, "clean")
+        self.assertFalse(rec.play_processed)  # owner chooses after listening
+        self.assertEqual(hashlib.sha256(Path(rec.audio.path).read_bytes()).hexdigest(), before)
+        self.assertGreater(Path(rec.processed_audio.path).stat().st_size, 1000)
+
+    def test_room_requires_confirmation(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room"})
+        self.assertEqual(r.status_code, 200)
+        rec.refresh_from_db()
+        self.assertFalse(rec.processed_audio)
+        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room", "confirm_room": "on"})
+        self.assertEqual(r.status_code, 302)
+        rec.refresh_from_db()
+        self.assertEqual(rec.processing_preset, "room")
+
+    def test_version_switch_and_public_serves_selected(self):
+        rec, data = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
+        rec.refresh_from_db()
+        rec.is_public = True
+        rec.save()
+        self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_processed"})
+        rec.refresh_from_db()
+        self.assertTrue(rec.play_processed)
+        self.client.logout()
+        body = b"".join(self.client.get(reverse("listen_audio", args=[rec.pk])).streaming_content)
+        self.assertEqual(body, Path(rec.processed_audio.path).read_bytes())
+        self.client.force_login(self.alice)
+        self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_original"})
+        self.client.logout()
+        body = b"".join(self.client.get(reverse("listen_audio", args=[rec.pk])).streaming_content)
+        self.assertEqual(body, data)
+
+    def test_cannot_touch_others_recording(self):
+        rec, _ = self.real(self.bob)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"}).status_code, 404)
+        self.assertEqual(self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_original"}).status_code, 404)
+
+    def test_delete_removes_both_files(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
+        rec.refresh_from_db()
+        a, b = Path(rec.audio.path), Path(rec.processed_audio.path)
+        self.client.post(reverse("recording_delete", args=[rec.pk]))
+        self.assertFalse(a.exists() or b.exists())
+
+    def test_room_filter_delays_are_short(self):
+        # delays under 80 ms keep the effect a room tone, not a repeated syllable
+        import re
+        delays = re.search(r"aecho=[\d.]+:[\d.]+:([\d|]+):", audiofx.PRESETS["room"]).group(1).split("|")
+        self.assertTrue(all(int(d) < 80 for d in delays))

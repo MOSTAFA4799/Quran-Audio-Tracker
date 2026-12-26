@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex, nofollow">
+  {% block robots %}<meta name="robots" content="noindex, nofollow">{% endblock %}
   <meta name="theme-color" content="#0A2533">
   <title>{% block title %}تلاوتي{% endblock %} · تلاوتي</title>
   <link rel="icon" href="{% static 'tracker/img/mark.png' %}">
   <link rel="stylesheet" href="{% static 'tracker/css/app.css' %}">
 </head>
 <body class="pb-24 md:pb-10">
-{% if user.is_authenticated %}
+{% block chrome %}{% if user.is_authenticated %}
 <header class="bg-navy text-white">
   <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
     <a href="{% url 'dashboard' %}" class="flex items-center gap-3 font-bold text-xl">
@@ -22,6 +22,7 @@
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'surah_list' %}">السور</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_juz' %}">الأجزاء</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_hizb' %}">الأحزاب</a>
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'listen_home' %}">صفحة الاستماع</a>
       <a class="mr-2 rounded-lg bg-aqua px-4 py-2 font-bold text-navy hover:bg-white" href="{% url 'upload' %}">تسجيل جديد</a>
     </nav>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}
@@ -36,7 +37,7 @@
   <a class="py-3" href="{% url 'units_juz' %}">الأجزاء</a>
   <a class="py-3" href="{% url 'units_hizb' %}">الأحزاب</a>
 </nav>
-{% endif %}
+{% endif %}{% endblock %}
 <main class="mx-auto max-w-5xl px-4 py-6">
   {% if messages %}{% for m in messages %}
     <p role="status" class="mb-4 rounded-xl bg-tint px-4 py-3 font-bold text-teal">{{ m }}</p>

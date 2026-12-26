@@ -1,0 +1,13 @@
+{% extends "tracker/base.html" %}{% load static %}
+{% block robots %}<meta name="robots" content="index, follow">{% endblock %}
+{% block chrome %}
+<header class="bg-navy text-white">
+  <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
+    <a href="{% url 'listen_home' %}" class="flex items-center gap-3 text-xl font-bold">
+      <img src="{% static 'tracker/img/mark-reversed.png' %}" alt="" width="36" height="36"><span>تلاوتي</span>
+    </a>
+    {% if user.is_authenticated %}<a class="rounded-lg px-3 py-2 text-sm text-white/80 hover:bg-white/10" href="{% url 'dashboard' %}">لوحتي</a>
+    {% else %}<a class="rounded-lg px-3 py-2 text-sm text-white/80 hover:bg-white/10" href="{% url 'login' %}">دخول</a>{% endif %}
+  </div>
+</header>
+{% endblock %}

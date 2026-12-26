@@ -13,6 +13,10 @@ def audio_upload_path(instance, filename):
     return f"{instance.owner_id}/{uuid.uuid4().hex}.mp3"
 
 
+def processed_upload_path(instance, filename):
+    return f"{instance.owner_id}/processed/{uuid.uuid4().hex}.mp3"
+
+
 class Recording(models.Model):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="recordings")
     surah = models.PositiveSmallIntegerField()
@@ -21,6 +25,11 @@ class Recording(models.Model):
     title = models.CharField(max_length=120, blank=True)
     notes = models.TextField(max_length=1000, blank=True)
     audio = models.FileField(upload_to=audio_upload_path, storage=get_audio_storage, max_length=120)
+    # Enhanced copy made from the original. The original is never modified.
+    processed_audio = models.FileField(upload_to=processed_upload_path, storage=get_audio_storage, max_length=140, blank=True)
+    processing_preset = models.CharField(max_length=10, blank=True)  # "", "clean" or "room"
+    play_processed = models.BooleanField(default=False)
+    is_public = models.BooleanField(default=False)
     original_name = models.CharField(max_length=200, blank=True)
     size_bytes = models.PositiveBigIntegerField(default=0)
     sha256 = models.CharField(max_length=64, blank=True)
@@ -44,6 +53,18 @@ class Recording(models.Model):
                     raise ValidationError("آية النهاية يجب ألا تسبق آية البداية.")
                 if self.end_ayah > count:
                     raise ValidationError(f"عدد آيات هذه السورة {count} فقط.")
+
+    @property
+    def active_audio(self):
+        """The version that is played: the enhanced copy only when it exists and is selected."""
+        if self.play_processed and self.processed_audio:
+            return self.processed_audio
+        return self.audio
+
+    def delete_files(self):
+        for f in (self.audio, self.processed_audio):
+            if f:
+                f.delete(save=False)
 
     @property
     def surah_obj(self):

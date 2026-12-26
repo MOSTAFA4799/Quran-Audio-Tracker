@@ -14,6 +14,7 @@
   <div><label for="{{ form.title.id_for_label }}">{{ form.title.label }}</label>{{ form.title }}</div>
   <div><label for="{{ form.recorded_on.id_for_label }}">{{ form.recorded_on.label }}</label>{{ form.recorded_on }}</div>
   <div><label for="{{ form.notes.id_for_label }}">{{ form.notes.label }}</label>{{ form.notes }}</div>
+  <div class="flex items-start gap-3 rounded-xl bg-tint p-4">{{ form.is_public }}<label for="{{ form.is_public.id_for_label }}" class="!mb-0">{{ form.is_public.label }}<span class="block text-sm font-normal text-navy/70">الافتراضي خاص. التسجيل المنشور يسمعه أي زائر بدون دخول.</span></label></div>
   <button class="btn w-full" type="submit">حفظ التغييرات</button>
 </form>
 {{ surah_counts|json_script:"surah-counts" }}
