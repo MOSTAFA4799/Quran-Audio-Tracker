@@ -1,0 +1,23 @@
+{
+  "name": "quran-audio-tracker",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MOSTAFA4799/quran-audio-tracker.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/MOSTAFA4799/quran-audio-tracker/issues"
+  },
+  "homepage": "https://github.com/MOSTAFA4799/quran-audio-tracker#readme",
+  "devDependencies": {
+    "tailwindcss": "^3.4.19"
+  }
+}

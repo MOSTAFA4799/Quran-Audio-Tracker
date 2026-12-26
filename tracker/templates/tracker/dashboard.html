@@ -1,0 +1,49 @@
+{% extends "tracker/base.html" %}
+{% block title %}الرئيسية{% endblock %}
+{% block content %}
+<section class="card">
+  <p class="text-navy/70">المسجّل من المصحف</p>
+  <p class="num text-5xl font-bold text-teal">{{ overall.percent }}<span class="text-2xl">%</span></p>
+  <p class="mt-1">{{ overall.done }} آية من {{ overall.total }} · {{ complete_surahs }} سورة مكتملة · {{ total_recordings }} تسجيل</p>
+  <div class="mt-5">
+    <h2 class="mb-3 font-bold">رف الأجزاء</h2>
+    <ol class="grid grid-cols-5 gap-3 sm:grid-cols-10" dir="rtl">
+      {% for j in juz %}
+      <li>
+        <a href="{% url 'unit_juz' j.n %}" class="block text-center" aria-label="الجزء {{ j.n }}: {{ j.p.percent }}٪">
+          <div class="tube pct-{{ j.p.percent }}{% if j.p.complete %} done{% endif %}"><i></i></div>
+          <span class="num text-sm">{{ j.n }}</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ol>
+  </div>
+</section>
+
+<div class="mt-5 grid gap-5 md:grid-cols-2">
+  <section class="card">
+    <h2 class="mb-3 font-bold">سور قيد التسجيل</h2>
+    {% for r in started %}
+      <a href="{% url 'surah_detail' r.s.number %}" class="mb-3 block">
+        <div class="flex justify-between"><span class="font-bold">{{ r.s.name_ar }}</span><span class="num text-sm">{{ r.p.done }}/{{ r.p.total }}</span></div>
+        <div class="bar mt-1 pct-{{ r.p.percent }}"><i></i></div>
+      </a>
+    {% empty %}
+      <p class="text-navy/70">لا توجد سور قيد التسجيل بعد. ابدأ بتسجيل جديد.</p>
+    {% endfor %}
+    <a class="btn-quiet mt-2" href="{% url 'surah_list' %}">كل السور</a>
+  </section>
+  <section class="card">
+    <h2 class="mb-3 font-bold">آخر التسجيلات</h2>
+    {% for r in recent %}
+      <a href="{% url 'surah_detail' r.surah %}" class="mb-2 flex justify-between rounded-lg px-2 py-2 hover:bg-tint">
+        <span>{{ r.surah_obj.name_ar }} <span class="num text-sm">{{ r.start_ayah }}–{{ r.end_ayah }}</span></span>
+        <span class="num text-sm text-navy/60">{{ r.created_at|date:"Y-m-d" }}</span>
+      </a>
+    {% empty %}
+      <p class="text-navy/70">لا توجد تسجيلات.</p>
+    {% endfor %}
+    <a class="btn mt-2" href="{% url 'upload' %}">تسجيل جديد</a>
+  </section>
+</div>
+{% endblock %}

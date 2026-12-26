@@ -1,0 +1,44 @@
+# تلاوتي · Quran Audio Tracker
+
+Private tracker for your own recitation recordings (MP3). Upload a recording, mark which ayahs it covers
+(for example Al-Baqarah 1–50), and see progress by surah, juz and hizb. Arabic RTL interface in the MS Lab identity.
+
+## Features
+- Private login only (no public pages, no sign-up). One or more users; each sees only their own data.
+- Recordings per surah with ayah range; partial surahs are expected. Overlaps are merged when counting.
+- Progress per surah (ayah strip + gaps you still need to record), per juz (30) and per hizb (60), plus a dashboard.
+- Quick upload from mobile or PC; "full surah" shortcut; edit range, or delete (file is removed too).
+
+## Run locally
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+export DJANGO_DEBUG=1
+python manage.py migrate
+python manage.py createsuperuser        # this is your login
+python manage.py runserver
+```
+Open http://localhost:8000. Admin is at `/manage-9f3k/` (change it with `DJANGO_ADMIN_URL`).
+
+## Security model
+- Audio lives outside static files (`PRIVATE_AUDIO_ROOT`, or a private R2 bucket). Random file names.
+- Playback goes through `/audio/<signed token>/`: needs login, a token signed for that user that expires
+  (default 10 minutes), and ownership of the recording. R2 mode redirects to a short-lived presigned URL.
+- Uploads: MP3 only, magic-byte check, size cap (`MAX_AUDIO_MB`), range validated against the surah.
+- Login lockout after 5 failures, CSRF, strict CSP (no inline scripts or styles), HSTS and secure cookies
+  when `DJANGO_DEBUG=0`, `no-store` on private pages, password validators (min 10 chars).
+- Secrets only in environment variables (see `.env.example`).
+
+## Free hosting (recommended)
+- Audio: Cloudflare R2 (free tier, no egress fees). `pip install -r requirements-r2.txt` and set the `R2_*` variables.
+- App + database: any free Django host (Render, Fly.io, PythonAnywhere). Use PostgreSQL via `DB_*`.
+  Free tiers can sleep or change; keep audio in R2 and check current limits before you rely on one.
+- Deploy: `Procfile` runs migrations and `collectstatic`, then gunicorn.
+
+## Develop
+```bash
+python manage.py test
+npm install && ./static_src/build.sh     # rebuild Tailwind CSS (committed output)
+python tools/build_quran_data.py path/to/hafs.json   # regenerate Quran structure data
+```
+Later ideas: show the mushaf page with `quran-engine`, import in bulk, backup/export.

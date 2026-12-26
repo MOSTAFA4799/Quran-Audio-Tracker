@@ -1,0 +1,25 @@
+{% extends "tracker/base.html" %}
+{% block title %}السور{% endblock %}
+{% block content %}
+<h1 class="mb-4 text-2xl font-bold">السور</h1>
+<nav class="mb-4 flex flex-wrap gap-2" aria-label="تصفية">
+  <a class="btn-quiet {% if status == 'all' %}!bg-teal !text-white{% endif %}" href="?status=all">الكل</a>
+  <a class="btn-quiet {% if status == 'started' %}!bg-teal !text-white{% endif %}" href="?status=started">قيد التسجيل</a>
+  <a class="btn-quiet {% if status == 'complete' %}!bg-teal !text-white{% endif %}" href="?status=complete">مكتملة</a>
+  <a class="btn-quiet {% if status == 'none' %}!bg-teal !text-white{% endif %}" href="?status=none">لم تبدأ</a>
+</nav>
+<ul class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+  {% for r in rows %}
+  <li>
+    <a href="{% url 'surah_detail' r.s.number %}" class="card block hover:border-teal">
+      <div class="flex items-baseline justify-between">
+        <span class="font-bold">{{ r.s.name_ar }}</span>
+        <span class="num text-sm text-navy/60">{{ r.s.number }}</span>
+      </div>
+      <div class="bar mt-3 pct-{{ r.p.percent }}"><i></i></div>
+      <p class="mt-2 flex justify-between text-sm"><span class="num">{{ r.p.done }} / {{ r.p.total }} آية</span><span>{{ r.s.place_ar }}</span></p>
+    </a>
+  </li>
+  {% empty %}<li class="text-navy/70">لا توجد سور في هذا التصنيف.</li>{% endfor %}
+</ul>
+{% endblock %}

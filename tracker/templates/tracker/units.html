@@ -1,0 +1,16 @@
+{% extends "tracker/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1 class="mb-4 text-2xl font-bold">{{ title }}</h1>
+<ul class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+  {% for i in items %}
+  <li>
+    <a class="card block hover:border-teal" href="{% if kind == 'juz' %}{% url 'unit_juz' i.n %}{% else %}{% url 'unit_hizb' i.n %}{% endif %}">
+      <span class="font-bold">{% if kind == 'juz' %}الجزء{% else %}الحزب{% endif %} <span class="num">{{ i.n }}</span></span>
+      <div class="bar mt-3 pct-{{ i.p.percent }}"><i></i></div>
+      <span class="num mt-2 block text-sm">{{ i.p.done }} / {{ i.p.total }}</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "tracker/base.html" %}{% load static %}
+{% block title %}دخول{% endblock %}
+{% block content %}
+<section class="mx-auto mt-10 max-w-md">
+  <div class="mb-6 flex items-center gap-4">
+    <img src="{% static 'tracker/img/mark.png' %}" alt="" width="64" height="64">
+    <div>
+      <h1 class="text-3xl font-bold">تلاوتي</h1>
+      <p class="text-navy/70">سجلّ تلاواتك، سورة بسورة.</p>
+    </div>
+  </div>
+  <form method="post" class="card field space-y-4">{% csrf_token %}
+    {{ form.non_field_errors }}
+    <div><label for="id_username">اسم المستخدم</label>{{ form.username }}{{ form.username.errors }}</div>
+    <div><label for="id_password">كلمة المرور</label>{{ form.password }}{{ form.password.errors }}</div>
+    <input type="hidden" name="next" value="{{ next }}">
+    <button class="btn w-full" type="submit">دخول</button>
+  </form>
+  <p class="mt-4 text-center text-sm text-navy/60">المحتوى خاص. لا توجد صفحات عامة.</p>
+</section>
+{% endblock %}

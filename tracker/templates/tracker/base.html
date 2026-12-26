@@ -1,0 +1,48 @@
+{% load static %}<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0A2533">
+  <title>{% block title %}تلاوتي{% endblock %} · تلاوتي</title>
+  <link rel="icon" href="{% static 'tracker/img/mark.png' %}">
+  <link rel="stylesheet" href="{% static 'tracker/css/app.css' %}">
+</head>
+<body class="pb-24 md:pb-10">
+{% if user.is_authenticated %}
+<header class="bg-navy text-white">
+  <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
+    <a href="{% url 'dashboard' %}" class="flex items-center gap-3 font-bold text-xl">
+      <img src="{% static 'tracker/img/mark-reversed.png' %}" alt="" width="36" height="36">
+      <span>تلاوتي</span>
+    </a>
+    <nav class="hidden items-center gap-1 md:flex" aria-label="التنقل الرئيسي">
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'dashboard' %}">الرئيسية</a>
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'surah_list' %}">السور</a>
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_juz' %}">الأجزاء</a>
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_hizb' %}">الأحزاب</a>
+      <a class="mr-2 rounded-lg bg-aqua px-4 py-2 font-bold text-navy hover:bg-white" href="{% url 'upload' %}">تسجيل جديد</a>
+    </nav>
+    <form method="post" action="{% url 'logout' %}">{% csrf_token %}
+      <button class="rounded-lg px-3 py-2 text-sm text-white/80 hover:bg-white/10" type="submit">خروج</button>
+    </form>
+  </div>
+</header>
+<nav class="fixed inset-x-0 bottom-0 z-10 grid grid-cols-5 border-t border-navy/10 bg-white text-center text-sm md:hidden" aria-label="التنقل">
+  <a class="py-3" href="{% url 'dashboard' %}">الرئيسية</a>
+  <a class="py-3" href="{% url 'surah_list' %}">السور</a>
+  <a class="py-3 font-bold text-teal" href="{% url 'upload' %}">+ تسجيل</a>
+  <a class="py-3" href="{% url 'units_juz' %}">الأجزاء</a>
+  <a class="py-3" href="{% url 'units_hizb' %}">الأحزاب</a>
+</nav>
+{% endif %}
+<main class="mx-auto max-w-5xl px-4 py-6">
+  {% if messages %}{% for m in messages %}
+    <p role="status" class="mb-4 rounded-xl bg-tint px-4 py-3 font-bold text-teal">{{ m }}</p>
+  {% endfor %}{% endif %}
+  {% block content %}{% endblock %}
+</main>
+<script src="{% static 'tracker/js/app.js' %}" defer></script>
+</body>
+</html>

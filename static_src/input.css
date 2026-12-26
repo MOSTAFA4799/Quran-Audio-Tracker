@@ -1,0 +1,42 @@
+@font-face { font-family: "MSLabArabic"; src: url("../fonts/MSLabArabic-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "MSLabArabic"; src: url("../fonts/MSLabArabicBold-Regular.ttf") format("truetype"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "MSLabSora"; src: url("../fonts/MSLabSora-Regular.ttf") format("truetype"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "MSLabManrope"; src: url("../fonts/MSLabManrope-Regular.ttf") format("truetype"); font-weight: 400 700; font-display: swap; }
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { font-family: MSLabArabic, system-ui, sans-serif; background: #F2F8F8; color: #0A2533; }
+  body { min-height: 100vh; }
+  :focus-visible { outline: 3px solid #1F5FA6; outline-offset: 2px; border-radius: 6px; }
+  input, select, textarea { font: inherit; }
+}
+
+@layer components {
+  .num { font-family: MSLabSora, MSLabArabic, sans-serif; font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; display: inline-block; }
+  .card { @apply rounded-2xl bg-white border border-navy/10 p-5; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 font-bold bg-teal text-white min-h-[48px] transition-colors hover:bg-teal-dark; }
+  .btn-quiet { @apply inline-flex items-center justify-center rounded-xl px-4 py-2 font-bold bg-tint text-teal min-h-[44px] hover:bg-aqua/30; }
+  .btn-danger { @apply inline-flex items-center justify-center rounded-xl px-5 py-3 font-bold bg-[#9B2C2C] text-white min-h-[48px] hover:bg-[#7B2020]; }
+  .field input, .field select, .field textarea { @apply w-full rounded-xl border border-navy/25 bg-white px-4 py-3 min-h-[48px]; }
+  .field label { @apply block font-bold mb-1; }
+  .field .errorlist { @apply text-[#9B2C2C] text-sm mt-1 list-none p-0; }
+
+  /* Ayah strip: one bar per ayah, tall and teal when recorded, short and pale when not. */
+  .strip { @apply flex items-end h-14; direction: rtl; }
+  .strip.sparse { gap: 2px; }
+  .strip > span { @apply flex-1 min-w-0; }
+  .strip .on { @apply h-full bg-teal; }
+  .strip .off { @apply h-2 bg-navy/15; }
+
+  /* Sample-rack tube for a juz. */
+  .tube { @apply relative h-24 w-full overflow-hidden rounded-b-[999px] rounded-t-md border-2 border-navy/25 bg-white; }
+  .tube > i { @apply absolute bottom-0 inset-x-0 bg-teal; height: var(--pct); }
+  .tube.done { @apply border-teal; }
+  .bar { @apply h-2 rounded-full bg-navy/10 overflow-hidden; }
+  .bar > i { @apply block h-full rounded-full bg-teal; width: var(--pct); }
+}
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

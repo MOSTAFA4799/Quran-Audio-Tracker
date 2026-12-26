@@ -1,0 +1,20 @@
+from django.contrib.auth import views as auth_views
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path("", views.dashboard, name="dashboard"),
+    path("login/", views.ThrottledLoginView.as_view(), name="login"),
+    path("logout/", auth_views.LogoutView.as_view(), name="logout"),
+    path("surahs/", views.surah_list, name="surah_list"),
+    path("surahs/<int:number>/", views.surah_detail, name="surah_detail"),
+    path("ajza/", views.units, {"kind": "juz"}, name="units_juz"),
+    path("ahzab/", views.units, {"kind": "hizb"}, name="units_hizb"),
+    path("ajza/<int:number>/", views.unit_detail, {"kind": "juz"}, name="unit_juz"),
+    path("ahzab/<int:number>/", views.unit_detail, {"kind": "hizb"}, name="unit_hizb"),
+    path("upload/", views.upload, name="upload"),
+    path("recordings/<int:pk>/edit/", views.recording_edit, name="recording_edit"),
+    path("recordings/<int:pk>/delete/", views.recording_delete, name="recording_delete"),
+    path("audio/<str:token>/", views.stream_audio, name="audio"),
+]

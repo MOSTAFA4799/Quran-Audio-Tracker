@@ -1,0 +1,185 @@
+import shutil
+import tempfile
+from pathlib import Path
+
+from django.contrib.auth import get_user_model
+from django.core import signing
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from . import quran
+from .models import Recording
+from .services import Coverage
+from .views import AUDIO_SALT
+
+User = get_user_model()
+TMP = tempfile.mkdtemp()
+MP3 = b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 300
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+class QuranDataTests(TestCase):
+    def test_totals(self):
+        self.assertEqual(sum(s.count for s in quran.surahs()), quran.TOTAL_AYAHS)
+        self.assertEqual(quran.get_surah(2).count, 286)
+        self.assertEqual(quran.unit_count("juz"), 30)
+        self.assertEqual(quran.unit_count("hizb"), 60)
+
+    def test_units_partition_every_ayah(self):
+        for kind in ("juz", "hizb"):
+            total = sum(b - a + 1 for n in range(1, quran.unit_count(kind) + 1) for _, a, b in quran.unit_slices(kind, n))
+            self.assertEqual(total, quran.TOTAL_AYAHS)
+
+
+@override_settings(PRIVATE_AUDIO_ROOT=Path(TMP))
+class BaseCase(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.alice = User.objects.create_user("alice", password="correct-horse-battery")
+        self.bob = User.objects.create_user("bob", password="correct-horse-battery")
+
+    def make(self, owner, surah=1, start=1, end=3):
+        return Recording.objects.create(
+            owner=owner, surah=surah, start_ayah=start, end_ayah=end,
+            audio=SimpleUploadedFile("x.mp3", MP3), size_bytes=len(MP3),
+        )
+
+    def token(self, rec, user):
+        return signing.dumps({"r": rec.pk, "u": user.pk}, salt=AUDIO_SALT)
+
+
+class CoverageTests(BaseCase):
+    def test_union_and_gaps(self):
+        self.make(self.alice, 1, 1, 3)
+        self.make(self.alice, 1, 2, 5)  # overlaps; must not double count
+        cov = Coverage(self.alice)
+        self.assertEqual(cov.surah(1).done, 5)
+        self.assertEqual(cov.gaps(1), [(6, 7)])
+        self.assertEqual(cov.overall().done, 5)
+        self.assertEqual(cov.unit("juz", 1).done, 5)
+
+    def test_other_users_recordings_do_not_count(self):
+        self.make(self.bob, 1, 1, 7)
+        self.assertEqual(Coverage(self.alice).overall().done, 0)
+
+
+class AccessTests(BaseCase):
+    def test_pages_require_login(self):
+        for name, args in [("dashboard", []), ("surah_list", []), ("upload", []), ("surah_detail", [1]),
+                           ("units_juz", []), ("unit_hizb", [1])]:
+            r = self.client.get(reverse(name, args=args))
+            self.assertEqual(r.status_code, 302, name)
+            self.assertIn("/login/", r["Location"])
+
+    def test_pages_render_for_user(self):
+        self.client.force_login(self.alice)
+        self.make(self.alice)
+        for name, args in [("dashboard", []), ("surah_list", []), ("upload", []), ("surah_detail", [1]),
+                           ("units_juz", []), ("units_hizb", []), ("unit_juz", [1]), ("unit_hizb", [60])]:
+            self.assertEqual(self.client.get(reverse(name, args=args)).status_code, 200, name)
+
+    def test_cannot_edit_or_delete_others_recording(self):
+        rec = self.make(self.bob)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.get(reverse("recording_edit", args=[rec.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("recording_delete", args=[rec.pk])).status_code, 404)
+        self.assertTrue(Recording.objects.filter(pk=rec.pk).exists())
+
+    def test_delete_removes_file(self):
+        rec = self.make(self.alice)
+        path = Path(rec.audio.path)
+        self.assertTrue(path.exists())
+        self.client.force_login(self.alice)
+        self.client.post(reverse("recording_delete", args=[rec.pk]))
+        self.assertFalse(path.exists())
+        self.assertFalse(Recording.objects.filter(pk=rec.pk).exists())
+
+
+class AudioStreamTests(BaseCase):
+    def url(self, rec, user):
+        return reverse("audio", args=[self.token(rec, user)])
+
+    def test_anonymous_redirected(self):
+        rec = self.make(self.alice)
+        self.assertEqual(self.client.get(self.url(rec, self.alice)).status_code, 302)
+
+    def test_owner_streams_with_range(self):
+        rec = self.make(self.alice)
+        self.client.force_login(self.alice)
+        r = self.client.get(self.url(rec, self.alice))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "audio/mpeg")
+        self.assertEqual(r["Accept-Ranges"], "bytes")
+        r = self.client.get(self.url(rec, self.alice), HTTP_RANGE="bytes=0-9")
+        self.assertEqual(r.status_code, 206)
+        self.assertEqual(r["Content-Range"], f"bytes 0-9/{len(MP3)}")
+        self.assertEqual(r.content, MP3[:10])
+        r = self.client.get(self.url(rec, self.alice), HTTP_RANGE="bytes=99999-")
+        self.assertEqual(r.status_code, 416)
+
+    def test_other_user_cannot_use_token_or_guess(self):
+        rec = self.make(self.alice)
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(self.url(rec, self.alice)).status_code, 404)  # alice's token
+        self.assertEqual(self.client.get(self.url(rec, self.bob)).status_code, 404)  # forged for bob, not owner
+
+    def test_tampered_and_expired_tokens(self):
+        rec = self.make(self.alice)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.get(reverse("audio", args=["garbage"])).status_code, 404)
+        with override_settings(AUDIO_URL_TTL_SECONDS=-1):
+            self.assertEqual(self.client.get(self.url(rec, self.alice)).status_code, 404)
+
+
+@override_settings(PRIVATE_AUDIO_ROOT=Path(TMP))
+class UploadTests(BaseCase):
+    def post(self, audio, **over):
+        data = {"audio": audio, "surah": 2, "start_ayah": 1, "end_ayah": 50, **over}
+        self.client.force_login(self.alice)
+        return self.client.post(reverse("upload"), data)
+
+    def test_valid_upload(self):
+        r = self.post(SimpleUploadedFile("a.mp3", MP3))
+        self.assertEqual(r.status_code, 302)
+        rec = Recording.objects.get()
+        self.assertEqual((rec.owner, rec.surah, rec.start_ayah, rec.end_ayah), (self.alice, 2, 1, 50))
+        self.assertEqual(len(rec.sha256), 64)
+        self.assertNotIn("a.mp3", rec.audio.name)
+
+    def test_rejects_non_mp3(self):
+        self.assertEqual(self.post(SimpleUploadedFile("a.mp3", b"<html>not audio</html>")).status_code, 200)
+        self.assertEqual(self.post(SimpleUploadedFile("a.exe", MP3)).status_code, 200)
+        self.assertEqual(Recording.objects.count(), 0)
+
+    def test_rejects_bad_ranges(self):
+        for over in ({"end_ayah": 287}, {"start_ayah": 10, "end_ayah": 5}, {"surah": 115}, {"start_ayah": 0}):
+            r = self.post(SimpleUploadedFile("a.mp3", MP3), **over)
+            self.assertEqual(r.status_code, 200, over)
+        self.assertEqual(Recording.objects.count(), 0)
+
+    @override_settings(MAX_AUDIO_MB=0)
+    def test_rejects_oversize(self):
+        self.assertEqual(self.post(SimpleUploadedFile("a.mp3", MP3)).status_code, 200)
+        self.assertEqual(Recording.objects.count(), 0)
+
+
+class LoginTests(BaseCase):
+    def test_lockout_after_failures(self):
+        for _ in range(5):
+            self.client.post(reverse("login"), {"username": "alice", "password": "wrong"})
+        r = self.client.post(reverse("login"), {"username": "alice", "password": "correct-horse-battery"})
+        self.assertEqual(r.status_code, 429)
+
+    def test_login_works(self):
+        r = self.client.post(reverse("login"), {"username": "alice", "password": "correct-horse-battery"})
+        self.assertEqual(r.status_code, 302)
+
+    def test_security_headers(self):
+        r = self.client.get(reverse("login"))
+        self.assertIn("default-src 'self'", r["Content-Security-Policy"])
+        self.assertEqual(r["X-Frame-Options"], "DENY")

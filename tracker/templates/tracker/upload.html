@@ -1,0 +1,20 @@
+{% extends "tracker/base.html" %}
+{% block title %}تسجيل جديد{% endblock %}
+{% block content %}
+<h1 class="mb-4 text-2xl font-bold">تسجيل جديد</h1>
+<form id="recording-form" method="post" enctype="multipart/form-data" class="card field max-w-xl space-y-4">{% csrf_token %}
+  {{ form.non_field_errors }}
+  <div><label for="{{ form.audio.id_for_label }}">{{ form.audio.label }}</label>{{ form.audio }}{{ form.audio.errors }}</div>
+  <div><label for="{{ form.surah.id_for_label }}">{{ form.surah.label }}</label>{{ form.surah }}{{ form.surah.errors }}</div>
+  <div class="grid grid-cols-2 gap-3">
+    <div><label for="{{ form.start_ayah.id_for_label }}">{{ form.start_ayah.label }}</label>{{ form.start_ayah }}{{ form.start_ayah.errors }}</div>
+    <div><label for="{{ form.end_ayah.id_for_label }}">{{ form.end_ayah.label }}</label>{{ form.end_ayah }}{{ form.end_ayah.errors }}</div>
+  </div>
+  <p class="flex items-center gap-3 text-sm text-navy/70"><button type="button" id="full-surah" class="btn-quiet">كامل السورة</button><span id="ayah-hint"></span></p>
+  <div><label for="{{ form.title.id_for_label }}">{{ form.title.label }}</label>{{ form.title }}</div>
+  <div><label for="{{ form.recorded_on.id_for_label }}">{{ form.recorded_on.label }}</label>{{ form.recorded_on }}</div>
+  <div><label for="{{ form.notes.id_for_label }}">{{ form.notes.label }}</label>{{ form.notes }}</div>
+  <button class="btn w-full" type="submit">حفظ التسجيل</button>
+</form>
+{{ surah_counts|json_script:"surah-counts" }}
+{% endblock %}

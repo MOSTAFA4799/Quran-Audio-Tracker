@@ -1,0 +1,9 @@
+.env
+*.sqlite3
+private_audio/
+staticfiles/
+__pycache__/
+*.pyc
+node_modules/
+.venv/
+venv/

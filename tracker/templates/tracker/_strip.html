@@ -1,0 +1,3 @@
+<div class="strip{% if cells|length <= 60 %} sparse{% endif %}" role="img" aria-label="تغطية الآيات: {{ label }}">
+  {% for c in cells %}<span class="{% if c.on %}on{% else %}off{% endif %}" title="آية {{ c.n }}"></span>{% endfor %}
+</div>
