@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from django.conf import settings
@@ -6,7 +7,7 @@ from django.db import models
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 
-from . import quran
+from . import audiofx, quran
 from .storage import get_audio_storage
 
 
@@ -104,7 +105,8 @@ class AudioVersion(models.Model):
 
     recording = models.ForeignKey(Recording, on_delete=models.CASCADE, related_name="versions")
     audio = models.FileField(upload_to=processed_upload_path, storage=get_audio_storage, max_length=140)
-    preset = models.CharField(max_length=10)  # none, clean or room
+    preset = models.CharField(max_length=10)  # "custom"; older rows: none, clean or room
+    settings = models.JSONField(default=dict, blank=True)  # every processing setting used (audiofx.DEFAULTS)
     trim_start = models.FloatField(null=True, blank=True)
     trim_end = models.FloatField(null=True, blank=True)
     fade_in = models.FloatField(null=True, blank=True)
@@ -118,7 +120,62 @@ class AudioVersion(models.Model):
 
     @property
     def preset_label(self):
+        if self.settings:
+            if self.settings.get("reverb", "off") != "off":
+                return "نسخة بصدى خفيف"
+            return "نسخة محسّنة"
         return {"none": "قص وتلاشي", "clean": "تنقية", "room": "تنقية + صدى خفيف"}.get(self.preset, self.preset)
+
+    @property
+    def summary(self):
+        """Arabic labels of what was done to this version."""
+        if self.settings:
+            return audiofx.describe(self.settings)
+        return audiofx.describe({"trim_start": self.trim_start, "trim_end": self.trim_end, "fade_in": self.fade_in,
+                                 "fade_out": self.fade_out, "loudness": "off"}) + [self.preset_label]
+
+    @property
+    def offset(self):
+        """Where this version begins inside the original, for side-by-side comparison."""
+        return self.trim_start or 0
+
+    @property
+    def peak_db(self):
+        return (self.settings or {}).get("peak_db")
+
+
+def preview_upload_path(instance, filename):
+    return f"{instance.owner_id}/previews/{uuid.uuid4().hex}.mp3"
+
+
+class ProcessingJob(models.Model):
+    """One background run of the audio engine: a short preview or a saved version."""
+
+    KINDS = [("preview", "معاينة"), ("save", "حفظ نسخة")]
+    STATUSES = [("queued", "في الانتظار"), ("running", "جارٍ التنفيذ"), ("done", "اكتمل"),
+                ("failed", "فشل"), ("cancelled", "أُلغي")]
+    ACTIVE = ("queued", "running")
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    recording = models.ForeignKey(Recording, on_delete=models.CASCADE, related_name="jobs")
+    kind = models.CharField(max_length=8, choices=KINDS)
+    status = models.CharField(max_length=10, choices=STATUSES, default="queued")
+    progress = models.PositiveSmallIntegerField(default=0)
+    settings = models.JSONField(default=dict)
+    excerpt_start = models.FloatField(null=True, blank=True)  # previews only
+    error = models.CharField(max_length=200, blank=True)
+    output = models.FileField(upload_to=preview_upload_path, storage=get_audio_storage, max_length=140, blank=True)
+    version = models.ForeignKey(AudioVersion, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    cancel_requested = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)  # heartbeat while running
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    @property
+    def active(self):
+        return self.status in self.ACTIVE
 
 
 class RecordingEvent(models.Model):
@@ -177,6 +234,15 @@ class Goal(models.Model):
 def _delete_recording_file(sender, instance, **kwargs):
     if instance.audio:
         instance.audio.delete(save=False)
+
+
+@receiver(post_delete, sender=ProcessingJob)
+def _delete_preview_file(sender, instance, **kwargs):
+    if instance.output:
+        try:
+            instance.output.delete(save=False)
+        except PermissionError:  # Windows: the player may still hold the old preview open
+            logging.getLogger(__name__).warning("preview file left behind: %s", instance.output.name)
 
 
 @receiver(post_delete, sender=AudioVersion)

@@ -147,6 +147,9 @@ else:
 
 RECITER_NAME = os.environ.get("RECITER_NAME", "")
 
+# Audio processing runs in a background thread of the web process; set to 1 to run it inside the request.
+AUDIO_JOBS_INLINE = env_bool("AUDIO_JOBS_INLINE", False)
+
 # --- Auth ------------------------------------------------------------------
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "dashboard"

@@ -48,7 +48,7 @@
     </p>
     <div class="mt-3 flex flex-wrap gap-2">
       <a class="btn-quiet" href="{% url 'recording_edit' rec.pk %}">تعديل</a>
-      <a class="btn-quiet" href="{% url 'recording_enhance' rec.pk %}">محرر الصوت</a>
+      <a class="btn-quiet" href="{% url 'recording_enhance' rec.pk %}">استوديو الصوت</a>
       <form method="post" action="{% url 'recording_status' rec.pk %}" class="flex gap-2">{% csrf_token %}
         <input type="hidden" name="next" value="{{ request.get_full_path }}">
         {% if rec.status != 'draft' %}<button class="btn-quiet" name="status" value="draft">إلى مسودة</button>{% endif %}

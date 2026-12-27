@@ -1,16 +1,24 @@
+import array
+import io
+import re
 import shutil
+import subprocess
 import tempfile
+import time
+import unittest
+from datetime import timedelta
 from pathlib import Path
 
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
-from . import quran
-from .models import Recording
+from . import audiofx, jobs, quran
+from .models import ProcessingJob, Recording, RecordingEvent
 from .services import Coverage
 from .views import AUDIO_SALT
 
@@ -230,46 +238,211 @@ class PublicListeningTests(BaseCase):
         self.assertEqual(Recording.objects.get().status, "draft")
 
 
+def decode(data):
+    """Mono 16-bit samples of an audio file."""
+    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-f", "s16le", "-ac", "1", "-ar", "8000", "-"],
+                         input=data, capture_output=True, check=True)
+    return array.array("h", out.stdout)
+
+
+def peak(samples, start, end):
+    part = samples[int(start * 8000):int(end * 8000)]
+    return max(abs(v) for v in part) if part else 0
+
+
+def probe_duration(data):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-"],
+                         input=data, capture_output=True, check=True)
+    try:
+        return float(out.stdout)
+    except ValueError:  # piped MP3 has no duration header for ffprobe
+        return len(decode(data)) / 8000
+
+
+ALL_EFFECTS = {"noise": "medium", "highpass": True, "bass": 6, "mid": 6, "treble": 6, "compression": "gentle",
+               "reverb": "light", "loudness": "-16"}
+
+
 @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
-class EnhanceTests(BaseCase):
-    def real(self, owner):
-        data = make_real_mp3()
+class EngineTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.data = make_real_mp3(8)
+
+    def render(self, options, **kw):
+        return audiofx.render(io.BytesIO(self.data), options, **kw)
+
+    def test_trim_with_fades_keeps_audio(self):
+        # Regression: fades used to be timed on the untrimmed file, which saved a silent version.
+        out, info = self.render({"loudness": "off", "trim_start": 3, "trim_end": 7, "fade_in": 1, "fade_out": 1})
+        x = decode(out)
+        self.assertAlmostEqual(len(x) / 8000, 4.0, delta=0.15)
+        middle = peak(x, 1.5, 2.5)
+        self.assertGreater(middle, 1000)
+        self.assertLess(peak(x, 0, 0.15), middle * 0.4)  # faded in
+        self.assertLess(peak(x, len(x) / 8000 - 0.15, len(x) / 8000), middle * 0.4)  # faded out
+        self.assertEqual(info["start"], 3)
+
+    def test_every_effect_together_keeps_length_and_does_not_clip(self):
+        out, info = self.render(ALL_EFFECTS)
+        self.assertAlmostEqual(len(decode(out)) / 8000, 8.0, delta=0.2)  # no time stretching
+        self.assertLessEqual(info["peak_db"], -0.3)
+
+    def test_preview_is_a_short_excerpt_within_the_kept_part(self):
+        data = make_real_mp3(50)
+        out, info = audiofx.render(io.BytesIO(data), {"trim_start": 5}, excerpt_start=10)
+        self.assertAlmostEqual(len(decode(out)) / 8000, audiofx.PREVIEW_SECONDS, delta=0.2)
+        self.assertEqual(info["start"], 10)
+        _, info = audiofx.render(io.BytesIO(data), {"trim_start": 5, "trim_end": 20}, excerpt_start=0)
+        self.assertEqual(info["start"], 5)
+
+    def test_progress_is_reported_and_cancel_stops(self):
+        seen = []
+        self.render({}, on_progress=seen.append)
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreaterEqual(seen[-1], 95)
+        with self.assertRaises(audiofx.Cancelled):
+            self.render({}, should_cancel=lambda: True)
+
+    def test_invalid_input(self):
+        for bad in ({"trim_start": 5, "trim_end": 2}, {"fade_in": 9}, {"bass": 20}, {"reverb": "cathedral"}, {"pitch": 2}):
+            with self.assertRaises(audiofx.AudioFxError, msg=str(bad)):
+                self.render(bad)
+        with self.assertRaises(audiofx.AudioFxError):
+            audiofx.render(io.BytesIO(b"not audio"), {})
+
+    def test_silence_does_not_break_loudness_levelling(self):
+        silent = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=d=2", "-f", "mp3", "-"],
+                                capture_output=True, check=True).stdout
+        out, _ = audiofx.render(io.BytesIO(silent), {"loudness": "-16"})
+        self.assertTrue(out)
+
+
+class SettingsSafetyTests(TestCase):
+    def test_defaults_are_conservative(self):
+        self.assertEqual(audiofx.describe({}), ["ضبط المستوى -16 LUFS"])
+        self.assertEqual(audiofx.describe({"loudness": "off"}), [])
+        self.assertEqual(audiofx.tone_filters(audiofx.normalise({})), [])
+
+    def test_no_filter_changes_pitch_or_speed(self):
+        chain = ",".join(audiofx.tone_filters(audiofx.normalise(ALL_EFFECTS)))
+        for name in ("atempo", "asetrate", "rubberband", "afftfilt", "vibrato"):
+            self.assertNotIn(name, chain)
+
+    def test_reverb_delays_are_short(self):
+        # delays under 80 ms keep the effect a room tone, not a repeated syllable
+        for value in filter(None, audiofx.REVERB.values()):
+            delays = re.search(r"aecho=[\d.]+:[\d.]+:([\d|]+):", value).group(1).split("|")
+            self.assertTrue(all(int(d) < 80 for d in delays))
+
+
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+@override_settings(AUDIO_JOBS_INLINE=True)
+class StudioViewTests(BaseCase):
+    def real(self, owner, seconds=4, **kw):
+        data = make_real_mp3(seconds)
         return Recording.objects.create(owner=owner, surah=1, start_ayah=1, end_ayah=7,
-                                        audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data)), data
+                                        audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data), **kw), data
 
-    def test_clean_creates_copy_and_keeps_original(self):
+    def run_job(self, rec, action="save", **fields):
+        return self.client.post(reverse("recording_enhance", args=[rec.pk]), {"action": action, **fields},
+                                HTTP_ACCEPT="application/json")
+
+    def test_save_creates_a_version_and_keeps_the_original(self):
         rec, data = self.real(self.alice)
-        before = hashlib.sha256(Path(rec.audio.path).read_bytes()).hexdigest()
         self.client.force_login(self.alice)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
-        self.assertEqual(r.status_code, 302)
-        rec.refresh_from_db()
+        r = self.run_job(rec, noise="light", bass="2", loudness="-18")
+        self.assertEqual(r.status_code, 202)
+        self.assertEqual(r.json()["job"]["status"], "done")
         v = rec.versions.get()
-        self.assertEqual(v.preset, "clean")
+        rec.refresh_from_db()
         self.assertIsNone(rec.active_version_id)  # owner chooses after listening
-        self.assertEqual(hashlib.sha256(Path(rec.audio.path).read_bytes()).hexdigest(), before)
-        self.assertGreater(Path(v.audio.path).stat().st_size, 1000)
-        self.assertGreater(v.duration_seconds, 1)
+        self.assertEqual(Path(rec.audio.path).read_bytes(), data)
+        self.assertEqual((v.settings["noise"], v.settings["bass"], v.settings["loudness"]), ("light", 2, "-18"))
+        self.assertIn("إزالة ضوضاء خفيفة", v.summary)
+        self.assertIsNotNone(v.peak_db)
+        self.assertEqual(RecordingEvent.objects.filter(kind="version_created").count(), 1)
+        self.assertContains(self.client.get(reverse("recording_enhance", args=[rec.pk])), "إزالة ضوضاء خفيفة")
 
-    def test_room_requires_confirmation(self):
+    def test_preview_is_playable_private_and_not_a_version(self):
         rec, _ = self.real(self.alice)
         self.client.force_login(self.alice)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room"})
-        self.assertEqual(r.status_code, 200)
+        job = self.run_job(rec, "preview", reverb="light").json()["job"]  # preview needs no confirmation
+        self.assertEqual((job["status"], rec.versions.count()), ("done", 0))
+        self.assertEqual(self.client.get(job["audio_url"]).status_code, 200)
+        preview_file = Path(ProcessingJob.objects.get().output.path)
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(job["audio_url"]).status_code, 404)
+        self.client.force_login(self.alice)
+        self.run_job(rec, "preview")  # a new run removes the old preview
+        self.assertFalse(preview_file.exists())
+        self.assertEqual(ProcessingJob.objects.count(), 1)
+
+    def test_saving_reverb_needs_confirmation(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        r = self.run_job(rec, reverb="very_light")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("الصدى", r.json()["error"])
+        self.assertEqual(self.run_job(rec, reverb="very_light", confirm_reverb="on").status_code, 202)
+        self.assertEqual(rec.versions.get().preset_label, "نسخة بصدى خفيف")
+
+    def test_saving_with_nothing_selected_is_refused(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.run_job(rec, loudness="off").status_code, 400)
         self.assertEqual(rec.versions.count(), 0)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room", "confirm_room": "on"})
-        self.assertEqual(r.status_code, 302)
-        self.assertEqual(rec.versions.get().preset, "room")
+
+    def test_form_post_without_javascript_redirects(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"action": "save", "loudness": "-16"})
+        self.assertRedirects(r, reverse("recording_enhance", args=[rec.pk]))
+        self.assertEqual(rec.versions.count(), 1)
+
+    def test_failure_is_recorded(self):
+        rec = self.make(self.alice)  # not real audio
+        self.client.force_login(self.alice)
+        job = self.run_job(rec, loudness="-16").json()["job"]
+        self.assertEqual(job["status"], "failed")
+        self.assertTrue(job["error"])
+
+    def test_one_job_at_a_time_cancel_and_stale(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        running = ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", status="running")
+        self.assertEqual(self.run_job(rec, loudness="-16").status_code, 409)
+        r = self.client.post(reverse("recording_job_cancel", args=[rec.pk, running.pk]), HTTP_ACCEPT="application/json")
+        self.assertEqual(r.status_code, 200)
+        running.refresh_from_db()
+        self.assertTrue(running.cancel_requested)
+        ProcessingJob.objects.filter(pk=running.pk).update(updated_at=timezone.now() - timedelta(hours=1))
+        r = self.client.get(reverse("recording_job", args=[rec.pk, running.pk]))
+        self.assertEqual(r.json()["job"]["status"], "failed")
+        self.assertEqual(self.run_job(rec, loudness="-16").status_code, 202)
+
+    def test_cancelled_before_start_produces_nothing(self):
+        rec, _ = self.real(self.alice)
+        job = ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", cancel_requested=True)
+        jobs.run(job.pk)
+        job.refresh_from_db()
+        self.assertEqual((job.status, rec.versions.count()), ("cancelled", 0))
+
+    def test_load_settings_of_a_version(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.run_job(rec, mid="3", loudness="off")
+        r = self.client.get(reverse("recording_enhance", args=[rec.pk]), {"from": rec.versions.get().pk})
+        self.assertEqual(r.context["form"].initial["mid"], 3)
+        self.assertEqual(r.context["form"].initial["loudness"], "off")
 
     def test_version_switch_and_public_serves_selected(self):
-        rec, data = self.real(self.alice)
+        rec, data = self.real(self.alice, status="published")
         self.client.force_login(self.alice)
-        self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
-        Recording.objects.filter(pk=rec.pk).update(status="published")
+        self.run_job(rec, loudness="-16")
         v = rec.versions.get()
         self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_version", "version": v.pk})
-        rec.refresh_from_db()
-        self.assertEqual(rec.active_version_id, v.pk)
         self.client.logout()
         body = b"".join(self.client.get(reverse("listen_audio", args=[rec.pk])).streaming_content)
         self.assertEqual(body, Path(v.audio.path).read_bytes())
@@ -279,76 +452,57 @@ class EnhanceTests(BaseCase):
         body = b"".join(self.client.get(reverse("listen_audio", args=[rec.pk])).streaming_content)
         self.assertEqual(body, data)
 
+    def test_export_downloads_original_and_version(self):
+        rec, data = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.run_job(rec, loudness="-16")
+        v = rec.versions.get()
+        r = self.client.get(reverse("recording_download", args=[rec.pk]))
+        self.assertEqual(r["Content-Disposition"], 'attachment; filename="surah-001_1-7_original.mp3"')
+        self.assertEqual(b"".join(r.streaming_content), data)
+        r = self.client.get(reverse("version_download", args=[rec.pk, v.pk]))
+        self.assertIn(f"_v{v.pk}.mp3", r["Content-Disposition"])
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(reverse("recording_download", args=[rec.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("version_download", args=[rec.pk, v.pk])).status_code, 404)
+
     def test_cannot_touch_others_recording(self):
         rec, _ = self.real(self.bob)
+        job = ProcessingJob.objects.create(owner=self.bob, recording=rec, kind="save")
         self.client.force_login(self.alice)
-        self.assertEqual(self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"}).status_code, 404)
+        self.assertEqual(self.run_job(rec).status_code, 404)
+        self.assertEqual(self.client.get(reverse("recording_job", args=[rec.pk, job.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("recording_job_cancel", args=[rec.pk, job.pk])).status_code, 404)
         self.assertEqual(self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_original"}).status_code, 404)
 
-    def test_delete_removes_both_files(self):
+    def test_delete_removes_every_file(self):
         rec, _ = self.real(self.alice)
         self.client.force_login(self.alice)
-        self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
+        self.run_job(rec, loudness="-16")
+        self.run_job(rec, "preview")
         rec.refresh_from_db()
-        a, b = Path(rec.audio.path), Path(rec.versions.get().audio.path)
+        files = [Path(rec.audio.path), Path(rec.versions.get().audio.path), Path(ProcessingJob.objects.get().output.path)]
         self.client.post(reverse("recording_delete", args=[rec.pk]))
-        self.assertFalse(a.exists() or b.exists())
-
-    def test_room_filter_delays_are_short(self):
-        # delays under 80 ms keep the effect a room tone, not a repeated syllable
-        import re
-        delays = re.search(r"aecho=[\d.]+:[\d.]+:([\d|]+):", audiofx.PRESETS["room"]).group(1).split("|")
-        self.assertTrue(all(int(d) < 80 for d in delays))
-
-
-def probe_duration(data):
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-"],
-                         input=data, capture_output=True, check=True)
-    return float(out.stdout)
+        self.assertFalse(any(f.exists() for f in files))
 
 
 @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
-class TrimTests(TestCase):
-    def setUp(self):
-        import io
-        self.data = make_real_mp3(6)
-        self.io = io
+class BackgroundJobTests(TransactionTestCase):
+    """The real threaded path (the other tests run jobs inline)."""
 
-    def run_fx(self, preset="none", **kw):
-        return audiofx.process(self.io.BytesIO(self.data), preset, **kw)
+    def test_job_runs_in_the_background(self):
+        user = User.objects.create_user("carol", password="correct-horse-battery")
+        data = make_real_mp3(3)
+        rec = Recording.objects.create(owner=user, surah=1, audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data))
+        job = jobs.start(rec, user, "save", {"loudness": "-16"})
+        for _ in range(200):
+            job.refresh_from_db()
+            if not job.active:
+                break
+            time.sleep(0.1)
+        self.assertEqual((job.status, job.progress, rec.versions.count()), ("done", 100, 1))
+        rec.delete()
 
-    def test_trim_keeps_selected_part(self):
-        out = self.run_fx(trim_start=1, trim_end=4)
-        self.assertAlmostEqual(probe_duration(out), 3.0, delta=0.2)
-
-    def test_fades_and_preset_do_not_change_length(self):
-        out = self.run_fx("clean", trim_start=0.5, trim_end=3.5, fade_in=0.5, fade_out=0.5)
-        self.assertAlmostEqual(probe_duration(out), 3.0, delta=0.25)
-
-    def test_rejects_bad_parameters(self):
-        for kw in ({"trim_start": 4, "trim_end": 2}, {"trim_start": 99}, {"fade_in": 4, "fade_out": 4, "trim_end": 3}):
-            with self.assertRaises(audiofx.AudioFxError):
-                self.run_fx(**kw)
-
-    def test_none_preset_without_edits_still_works(self):
-        self.assertAlmostEqual(probe_duration(self.run_fx()), 6.0, delta=0.2)
-
-
-@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
-class EditorViewTests(BaseCase):
-    def test_trim_via_form(self):
-        data = make_real_mp3(6)
-        rec = Recording.objects.create(owner=self.alice, surah=1, start_ayah=1, end_ayah=7,
-                                       audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data))
-        self.client.force_login(self.alice)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]),
-                             {"preset": "none", "trim_start": "1", "trim_end": "3.5", "fade_in": "0.3"})
-        self.assertEqual(r.status_code, 302)
-        v = rec.versions.get()
-        self.assertAlmostEqual(probe_duration(Path(v.audio.path).read_bytes()), 2.5, delta=0.25)
-        self.assertEqual((v.trim_start, v.trim_end, v.fade_in), (1.0, 3.5, 0.3))  # settings are kept with the version
-        bad = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "none", "trim_start": "5", "trim_end": "2"})
-        self.assertEqual(bad.status_code, 200)
 
 from datetime import date
 

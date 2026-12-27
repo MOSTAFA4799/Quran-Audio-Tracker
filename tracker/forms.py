@@ -97,31 +97,49 @@ class EditForm(RecordingFields):
 
 
 class ProcessForm(forms.Form):
-    preset = forms.ChoiceField(
-        label="نوع التحسين",
-        choices=[("none", "بدون مؤثرات: قص وتلاشي فقط"),
-                 ("clean", "تنقية: إزالة الضوضاء وضبط مستوى الصوت"),
-                 ("room", "تنقية + صدى خفيف جداً (اختياري)")],
-        widget=forms.RadioSelect,
-        initial="clean",
-    )
+    """Studio settings. Conservative by default: only loudness levelling is on."""
+
+    noise = forms.ChoiceField(label="إزالة الضوضاء (عند الحاجة فقط)", required=False,
+                              choices=[("off", "بدون"), ("light", "خفيفة"), ("medium", "متوسطة")])
+    highpass = forms.BooleanField(label="إزالة الهدير المنخفض (أقل من 70 هرتز)", required=False)
+    bass = forms.IntegerField(label="المنخفضة", required=False, min_value=-audiofx.EQ_LIMIT, max_value=audiofx.EQ_LIMIT)
+    mid = forms.IntegerField(label="الوسطى (وضوح الحروف)", required=False, min_value=-audiofx.EQ_LIMIT, max_value=audiofx.EQ_LIMIT)
+    treble = forms.IntegerField(label="العالية", required=False, min_value=-audiofx.EQ_LIMIT, max_value=audiofx.EQ_LIMIT)
+    compression = forms.ChoiceField(label="ضغط المدى الصوتي", required=False,
+                                    choices=[("off", "بدون"), ("gentle", "لطيف")])
+    loudness = forms.ChoiceField(label="ضبط مستوى الصوت", required=False,
+                                 choices=[("off", "بدون"), ("-18", "هادئ (-18 LUFS)"), ("-16", "معتاد (-16 LUFS)")])
+    reverb = forms.ChoiceField(label="الصدى (اختياري)", required=False,
+                               choices=[("off", "بدون"), ("very_light", "خفيف جداً"), ("light", "خفيف")])
     trim_start = forms.FloatField(required=False, min_value=0, max_value=3600, label="بداية المقطع (ثانية)")
     trim_end = forms.FloatField(required=False, min_value=0, max_value=3600, label="نهاية المقطع (ثانية)")
     fade_in = forms.FloatField(required=False, min_value=0, max_value=30, label="تلاشي الدخول (ثانية)")
     fade_out = forms.FloatField(required=False, min_value=0, max_value=30, label="تلاشي الخروج (ثانية)")
-    confirm_room = forms.BooleanField(
+    preview_start = forms.FloatField(required=False, min_value=0, max_value=3600, label="ابدأ المعاينة من (ثانية)")
+    confirm_reverb = forms.BooleanField(
         required=False,
-        label="سمعتُ النتيجة وتأكدتُ أن الصدى لا يكرر حرفاً ولا يطمس مخارج الحروف",
+        label="سمعتُ المعاينة وتأكدتُ أن الصدى لا يكرر حرفاً ولا يطمس مخارج الحروف",
     )
+    action = forms.ChoiceField(choices=[("preview", "معاينة"), ("save", "حفظ")], widget=forms.HiddenInput)
 
     def clean(self):
         data = super().clean()
-        if data.get("preset") == "room" and not data.get("confirm_room"):
-            raise ValidationError("أكّد أنك ستراجع الأثر على الحروف قبل اختيار الصدى.")
         start, end = data.get("trim_start"), data.get("trim_end")
         if start is not None and end is not None and end <= start:
             raise ValidationError("نهاية المقطع يجب أن تكون بعد بدايته.")
+        if self.errors:
+            return data
+        options = self.options()
+        if data.get("action") == "save":
+            if options["reverb"] != "off" and not data.get("confirm_reverb"):
+                raise ValidationError("اسمع المعاينة أولاً ثم أكّد أن الصدى لا يؤثر على الحروف.")
+            if not audiofx.changes_something(options):
+                raise ValidationError("لم تختر أي تعديل. الأصل محفوظ كما هو.")
         return data
+
+    def options(self):
+        picked = {k: self.cleaned_data.get(k) for k in audiofx.DEFAULTS}
+        return audiofx.normalise(picked)
 
 
 class NarratorForm(forms.ModelForm):

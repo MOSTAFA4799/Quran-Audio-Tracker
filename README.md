@@ -57,12 +57,19 @@ Later ideas: show the mushaf page with `quran-engine`, import in bulk, backup/ex
 2. `pip install -r requirements-r2.txt`
 3. Keep the bucket private (no public access, no custom domain). Playback uses short-lived presigned URLs.
 
-## Public listening and audio enhancement
+## Public listening
 - New recordings are private drafts. Set the status to "منشور" to show one at `/listen/`
   (no login; only title, surah, ayah range, notes and the audio are exposed). Change the status to take it down.
-- "محرر الصوت" (needs `ffmpeg` installed): waveform editor, drag to trim, fade in/out, and optional noise reduction + loudness levelling. Each run keeps a new version with its settings.
-  An optional very light room ambience (delays under 80 ms) is available; it is off by default and needs a confirmation
-  that you listened and no letter is repeated or blurred. Scholars differ on effects on recitation, so ask a scholar you trust.
-  The original is never changed; you choose which version plays.
+
 - Set `RECITER_NAME` in `.env` to show your name on the public pages.
 - Install ffmpeg on Windows: `winget install Gyan.FFmpeg`, then reopen PowerShell.
+
+## Audio studio
+On any recording, "استوديو الصوت" (needs `ffmpeg`) offers trim and fades, noise reduction, a high-pass filter,
+three-band equaliser (±6 dB), gentle compression, loudness levelling and an optional very light room ambience
+(delays under 80 ms). Only loudness levelling is on by default. A peak limiter (about -1 dB) guards against clipping.
+- Preview 30 seconds, compare with the untouched original (A/B), then save as a new version or download the MP3.
+- Nothing changes pitch or speed or synthesises audio. The app cannot check or correct Tajweed.
+- Saving a version with ambience needs a confirmation that you listened. Scholars differ on effects on recitation.
+- Processing runs in a background thread with progress and cancel; no queue server is needed. A server restart
+  stops a running job, which is then reported as failed. Set `AUDIO_JOBS_INLINE=1` to run inside the request.

@@ -1,4 +1,3 @@
-import io
 import re
 
 from django.conf import settings
@@ -7,10 +6,9 @@ from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core import signing
 from django.core.cache import cache
-from django.core.files.base import ContentFile
 from django.core.paginator import Paginator
 from django.db.models import Count, F, Q
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.utils import timezone
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -18,9 +16,9 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import hadith, quran
-from . import audiofx
+from . import audiofx, jobs
 from .forms import (EditForm, GoalForm, HadithForm, LibraryFilterForm, NarratorForm, ProcessForm, UploadForm)
-from .models import COUNTED_STATUSES, AudioVersion, Goal, Hadith, Narrator, Recording, RecordingEvent
+from .models import COUNTED_STATUSES, AudioVersion, Goal, Hadith, Narrator, ProcessingJob, Recording, RecordingEvent
 from .services import Coverage, goal_progress, log_event, stats
 
 AUDIO_SALT = "tracker.audio.v1"
@@ -241,6 +239,8 @@ def stream_audio(request, token):
     version = str(data.get("v", "active"))
     if version == "original":
         f = rec.audio
+    elif version.startswith("j") and version[1:].isdigit():
+        f = get_object_or_404(ProcessingJob, pk=int(version[1:]), recording=rec, owner=request.user).output
     elif version.startswith("v") and version[1:].isdigit():
         f = get_object_or_404(AudioVersion, pk=int(version[1:]), recording=rec).audio
     else:
@@ -252,38 +252,116 @@ def stream_audio(request, token):
     return resp
 
 
-# --- enhancement ----------------------------------------------------------------
+# --- enhancement studio ---------------------------------------------------------
+def _job_payload(job, user):
+    data = {"id": job.pk, "kind": job.kind, "status": job.status, "progress": job.progress,
+            "label": job.get_status_display(), "error": job.error}
+    if job.kind == "preview" and job.status == "done" and job.output:
+        data["audio_url"] = _signed_audio_url(job.recording, user, f"j{job.pk}")
+        data["offset"] = job.excerpt_start or 0
+    return data
+
+
 def _enhance_context(request, rec, form):
     versions = list(rec.versions.all())
     for v in versions:
         v.url = _signed_audio_url(rec, request.user, f"v{v.pk}")
-    return {"form": form, "rec": rec, "ffmpeg": audiofx.available(), "versions": versions,
-            "orig_url": _signed_audio_url(rec, request.user, "original")}
+    job = rec.jobs.filter(owner=request.user).first()
+    if job:
+        jobs.expire_if_stale(job)
+    preview = job if job and job.kind == "preview" and job.status == "done" and job.output else None
+    compare = next((v for v in versions if v.pk == rec.active_version_id), versions[0] if versions else None)
+    if preview:
+        compare_url, compare_offset, compare_label = _job_payload(preview, request.user)["audio_url"], preview.excerpt_start or 0, "المعاينة"
+    elif compare:
+        compare_url, compare_offset, compare_label = compare.url, compare.offset, compare.preset_label
+    else:
+        compare_url, compare_offset, compare_label = "", 0, "لا توجد بعد"
+    return {"form": form, "eq_fields": [form["bass"], form["mid"], form["treble"]], "rec": rec,
+            "ffmpeg": audiofx.available(), "versions": versions, "job": job,
+            "orig_url": _signed_audio_url(rec, request.user, "original"), "compare_url": compare_url,
+            "compare_offset": compare_offset, "compare_label": compare_label}
+
+
+def _studio_initial(rec, source):
+    """Defaults, or the settings of an earlier version so they can be adjusted and reapplied."""
+    initial = {k: v for k, v in audiofx.DEFAULTS.items() if v not in (None, 0.0) or k in audiofx.EQ_BANDS}
+    if source.isdigit():
+        v = rec.versions.filter(pk=int(source)).first()
+        if v and v.settings:
+            initial.update({k: val for k, val in v.settings.items()
+                            if k in audiofx.DEFAULTS and val is not None and (val != 0.0 or k in audiofx.EQ_BANDS)})
+    return initial
 
 
 @login_required
 @require_http_methods(["GET", "POST"])
 def recording_enhance(request, pk):
     rec = get_object_or_404(Recording, pk=pk, owner=request.user)
-    form = ProcessForm(request.POST or None)
-    if request.method == "POST" and form.is_valid():
-        cd = form.cleaned_data
+    wants_json = "application/json" in request.headers.get("Accept", "")
+    if request.method == "GET":
+        form = ProcessForm(initial=_studio_initial(rec, request.GET.get("from", "")))
+        return render(request, "tracker/enhance.html", _enhance_context(request, rec, form))
+
+    form = ProcessForm(request.POST)
+    error, status = "", 400
+    if not form.is_valid():
+        error = " ".join(e for errors in form.errors.values() for e in errors)
+    elif not audiofx.available():
+        error = "ffmpeg غير مثبّت على الخادم."
+    else:
         try:
-            with rec.audio.open("rb") as src:
-                data = audiofx.process(src, cd["preset"], trim_start=cd.get("trim_start"), trim_end=cd.get("trim_end"),
-                                       fade_in=cd.get("fade_in"), fade_out=cd.get("fade_out"))
-        except audiofx.AudioFxError as exc:
-            messages.error(request, str(exc))
+            job = jobs.start(rec, request.user, form.cleaned_data["action"], form.options(),
+                             excerpt_start=form.cleaned_data.get("preview_start") or 0)
+        except jobs.Busy:
+            error, status = "هناك معالجة جارية. انتظرها أو ألغها أولاً.", 409
         else:
-            v = AudioVersion(recording=rec, preset=cd["preset"], trim_start=cd.get("trim_start"), trim_end=cd.get("trim_end"),
-                             fade_in=cd.get("fade_in"), fade_out=cd.get("fade_out"), size_bytes=len(data),
-                             duration_seconds=audiofx.duration_of(io.BytesIO(data)))
-            v.audio.save("x.mp3", ContentFile(data), save=False)  # the owner listens first, then chooses
-            v.save()
-            log_event(request.user, rec, "version_created", v.preset_label)
-            messages.success(request, "تم إنشاء نسخة جديدة. اسمعها وقارنها بالأصلية ثم اختر.")
+            if wants_json:
+                job.refresh_from_db()
+                return JsonResponse({"job": _job_payload(job, request.user)}, status=202)
             return redirect("recording_enhance", pk=rec.pk)
+    if wants_json:
+        return JsonResponse({"error": error}, status=status)
     return render(request, "tracker/enhance.html", _enhance_context(request, rec, form))
+
+
+@login_required
+@require_GET
+def recording_job(request, pk, job_id):
+    job = get_object_or_404(ProcessingJob.objects.select_related("recording"), pk=job_id, recording_id=pk, owner=request.user)
+    return JsonResponse({"job": _job_payload(jobs.expire_if_stale(job), request.user)})
+
+
+@login_required
+@require_POST
+def recording_job_cancel(request, pk, job_id):
+    job = get_object_or_404(ProcessingJob, pk=job_id, recording_id=pk, owner=request.user)
+    jobs.cancel(job)
+    if "application/json" in request.headers.get("Accept", ""):
+        job.refresh_from_db()
+        return JsonResponse({"job": _job_payload(job, request.user)})
+    return redirect("recording_enhance", pk=pk)
+
+
+@login_required
+@require_GET
+def recording_download(request, pk, version_id=None):
+    """Export: the untouched original or one processed version, as an MP3 attachment."""
+    rec = get_object_or_404(Recording, pk=pk, owner=request.user)
+    if version_id is None:
+        f, suffix = rec.audio, "original"
+    else:
+        f, suffix = get_object_or_404(AudioVersion, pk=version_id, recording=rec).audio, f"v{version_id}"
+    if not f:
+        raise Http404
+    ayahs = f"_{rec.start_ayah}-{rec.end_ayah}" if rec.has_range else ""
+    filename = f"surah-{rec.surah:03d}{ayahs}_{suffix}.mp3"
+    disposition = f'attachment; filename="{filename}"'
+    if settings.PRIVATE_AUDIO_BACKEND == "r2":
+        return HttpResponseRedirect(f.storage.url(f.name, parameters={"ResponseContentDisposition": disposition}))
+    resp = FileResponse(f.open("rb"), content_type="audio/mpeg")
+    resp["Content-Disposition"] = disposition
+    return resp
 
 
 @login_required
