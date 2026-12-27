@@ -3,7 +3,7 @@ import re
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core import signing
 from django.core.cache import cache
 from django.core.files.base import ContentFile
@@ -15,8 +15,8 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from . import hadith, quran
 from . import audiofx
-from .forms import EditForm, ProcessForm, UploadForm
-from .models import HadithExplanation, Recording
+from .forms import EditForm, HadithForm, NarratorForm, ProcessForm, UploadForm
+from .models import Hadith, Narrator, Recording
 from .services import Coverage
 
 AUDIO_SALT = "tracker.audio.v1"
@@ -328,33 +328,101 @@ def listen_audio(request, pk):
     return resp
 
 
-# --- hadith (public) ---------------------------------------------------------------
-def _hadith_ctx(item):
-    note = HadithExplanation.objects.filter(kind=item["kind"], number=item["n"]).first()
-    prev_n = item["n"] - 1 if item["n"] > 1 else None
-    next_n = item["n"] + 1 if item["n"] < item["total"] else None
-    return {"h": item, "note": note, "prev_n": prev_n, "next_n": next_n}
+# --- hadith (public pages show published entries only) ------------------------------
+def _siblings(h):
+    qs = hadith.published(h.kind)
+    prev = qs.filter(number__lt=h.number).order_by("-number").first()
+    nxt = qs.filter(number__gt=h.number).order_by("number").first()
+    return prev, nxt
 
 
 def hadith_today(request):
-    item = hadith.of_the_day(timezone.localdate())
-    ctx = _hadith_ctx(item)
-    ctx["is_today"] = True
-    ctx["kinds"] = [(k, hadith.collection(k)["title"]) for k in hadith.KINDS]
-    return render(request, "tracker/hadith_detail.html", ctx)
+    h = hadith.of_the_day(timezone.localdate())
+    if h is None:
+        return render(request, "tracker/hadith_empty.html")
+    prev, nxt = _siblings(h)
+    return render(request, "tracker/hadith_detail.html", {"h": h, "prev": prev, "next": nxt, "is_today": True})
 
 
 def hadith_list(request, kind):
     if kind not in hadith.KINDS:
         raise Http404
-    c = hadith.collection(kind)
-    return render(request, "tracker/hadith_list.html", {"kind": kind, "kind_ar": hadith.KINDS[kind], "c": c,
-                                                        "numbers": [i["n"] for i in c["items"]]})
+    return render(request, "tracker/hadith_list.html",
+                  {"kind": kind, "kind_ar": hadith.KINDS[kind], "items": hadith.published(kind).order_by("number")})
 
 
 def hadith_detail(request, kind, number):
-    try:
-        item = hadith.get(kind, number)
-    except KeyError:
+    if kind not in hadith.KINDS:
         raise Http404
-    return render(request, "tracker/hadith_detail.html", _hadith_ctx(item))
+    h = get_object_or_404(hadith.published(kind), number=number)
+    prev, nxt = _siblings(h)
+    return render(request, "tracker/hadith_detail.html", {"h": h, "prev": prev, "next": nxt})
+
+
+def narrator_list(request):
+    rows = Narrator.objects.filter(hadiths__is_published=True).distinct()
+    return render(request, "tracker/narrator_list.html", {"rows": rows})
+
+
+def narrator_detail(request, pk):
+    n = get_object_or_404(Narrator, pk=pk, hadiths__is_published=True)
+    return render(request, "tracker/narrator_detail.html",
+                  {"n": n, "items": n.hadiths.filter(is_published=True).order_by("kind", "number")})
+
+
+# --- hadith writing screens (staff only) -----------------------------------------------
+def _staff(view):
+    return login_required(user_passes_test(lambda u: u.is_staff, login_url="login")(view))
+
+
+@_staff
+def studio_hadith_list(request):
+    qs = Hadith.objects.select_related("narrator").order_by("kind", "number")
+    return render(request, "tracker/studio_hadith_list.html", {"items": qs, "narrators": Narrator.objects.all()})
+
+
+def _studio_form(request, form_class, instance, title, back, delete_url=None):
+    form = form_class(request.POST or None, instance=instance)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "تم الحفظ.")
+        return redirect(back)
+    return render(request, "tracker/studio_form.html", {"form": form, "title": title, "back": back,
+                                                        "delete_url": delete_url})
+
+
+@_staff
+@require_http_methods(["GET", "POST"])
+def studio_hadith_edit(request, pk=None):
+    h = get_object_or_404(Hadith, pk=pk) if pk else None
+    return _studio_form(request, HadithForm, h, "تعديل حديث" if h else "حديث جديد", "studio_hadith_list",
+                        reverse("studio_hadith_delete", args=[h.pk]) if h else None)
+
+
+@_staff
+@require_http_methods(["GET", "POST"])
+def studio_narrator_edit(request, pk=None):
+    n = get_object_or_404(Narrator, pk=pk) if pk else None
+    return _studio_form(request, NarratorForm, n, "تعديل راوٍ" if n else "راوٍ جديد", "studio_hadith_list",
+                        reverse("studio_narrator_delete", args=[n.pk]) if n else None)
+
+
+def _studio_delete(request, model, pk, label, back):
+    obj = get_object_or_404(model, pk=pk)
+    if request.method == "POST":
+        obj.delete()
+        messages.success(request, "تم الحذف.")
+        return redirect(back)
+    return render(request, "tracker/studio_delete.html", {"obj": obj, "label": label, "back": back})
+
+
+@_staff
+@require_http_methods(["GET", "POST"])
+def studio_hadith_delete(request, pk):
+    return _studio_delete(request, Hadith, pk, "الحديث", "studio_hadith_list")
+
+
+@_staff
+@require_http_methods(["GET", "POST"])
+def studio_narrator_delete(request, pk):
+    return _studio_delete(request, Narrator, pk, "الراوي", "studio_hadith_list")

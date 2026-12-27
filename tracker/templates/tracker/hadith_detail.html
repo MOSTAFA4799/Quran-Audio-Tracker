@@ -1,32 +1,48 @@
 {% extends "tracker/public_base.html" %}
-{% block title %}{{ h.kind_ar }} {{ h.n }}{% endblock %}
+{% block title %}{{ h.get_kind_display }} {{ h.number }}{% endblock %}
 {% block content %}
-<p class="text-navy/70">{% if is_today %}حديث اليوم{% else %}<a class="text-teal" href="{% url 'hadith_list' h.kind %}">← {{ h.collection }}</a>{% endif %}</p>
+<p class="text-navy/70">{% if is_today %}حديث اليوم{% else %}<a class="text-teal" href="{% url 'hadith_list' h.kind %}">← {{ h.get_kind_display }}</a>{% endif %}</p>
 <article class="mt-2">
   <header class="flex flex-wrap items-center gap-3">
-    <span class="rounded-full px-4 py-1 font-bold {% if h.kind == 'qudsi' %}bg-aqua/30 text-teal{% else %}bg-navy text-white{% endif %}">{{ h.kind_ar }}</span>
-    <p class="text-navy/70">{{ h.collection }} · حديث رقم <span class="num">{{ h.n }}</span> من <span class="num">{{ h.total }}</span></p>
+    <span class="rounded-full px-4 py-1 font-bold {% if h.kind == 'qudsi' %}bg-aqua/30 text-teal{% else %}bg-navy text-white{% endif %}">{{ h.get_kind_display }}</span>
+    <p class="text-navy/70">حديث رقم <span class="num">{{ h.number }}</span>{% if h.title %} · {{ h.title }}{% endif %}</p>
   </header>
-  <blockquote class="card mt-4 text-2xl leading-loose md:text-3xl md:leading-[2.2]">{% for line in h.lines %}<p{% if not forloop.first %} class="mt-3 text-lg text-navy/70 md:text-xl"{% endif %}>{{ line }}</p>{% endfor %}</blockquote>
+  <blockquote class="card mt-4 whitespace-pre-line text-2xl leading-loose md:text-3xl md:leading-[2.2]">{{ h.matn }}</blockquote>
 </article>
 
+{% if h.narrator %}
 <section class="card mt-5">
-  <h2 class="font-bold">شرح مختصر</h2>
-  {% if note %}
-    <p class="mt-2 whitespace-pre-line leading-loose">{{ note.text }}</p>
-    <p class="mt-3 text-sm text-navy/70">المصدر: {{ note.source }}</p>
-  {% else %}
-    <p class="mt-2 text-navy/70">لم يُضف شرح لهذا الحديث بعد.</p>
-  {% endif %}
+  <h2 class="font-bold">الراوي</h2>
+  <p class="mt-2"><a class="text-lg font-bold text-teal" href="{% url 'narrator_detail' h.narrator.pk %}">{{ h.narrator.name }}</a></p>
+  {% if h.narrator.bio %}<p class="mt-1 line-clamp-3 text-navy/80">{{ h.narrator.bio }}</p>{% endif %}
 </section>
+{% endif %}
+
+{% if h.isnad %}
+<details class="card mt-5">
+  <summary class="cursor-pointer font-bold">الإسناد</summary>
+  <p class="mt-3 whitespace-pre-line leading-loose">{{ h.isnad }}</p>
+</details>
+{% endif %}
+
+{% if h.takhrij %}<p class="mt-5"><span class="font-bold">المصدر:</span> {{ h.takhrij }}</p>{% endif %}
+
+{% if h.sharh %}
+<section class="card mt-5">
+  <h2 class="font-bold">الشرح</h2>
+  <p class="mt-2 whitespace-pre-line leading-loose">{{ h.sharh }}</p>
+  {% if h.sharh_source %}<p class="mt-3 text-sm text-navy/70">المصدر: {{ h.sharh_source }}</p>{% endif %}
+</section>
+{% endif %}
 
 <nav class="mt-5 flex flex-wrap items-center justify-between gap-3" aria-label="التنقل بين الأحاديث">
-  {% if prev_n %}<a class="btn-quiet" href="{% url 'hadith_detail' h.kind prev_n %}">→ السابق</a>{% else %}<span></span>{% endif %}
+  {% if prev %}<a class="btn-quiet" href="{% url 'hadith_detail' prev.kind prev.number %}">→ السابق</a>{% else %}<span></span>{% endif %}
   <a class="btn-quiet" href="{% url 'hadith_list' h.kind %}">كل الأحاديث</a>
-  {% if next_n %}<a class="btn-quiet" href="{% url 'hadith_detail' h.kind next_n %}">التالي ←</a>{% else %}<span></span>{% endif %}
+  {% if next %}<a class="btn-quiet" href="{% url 'hadith_detail' next.kind next.number %}">التالي ←</a>{% else %}<span></span>{% endif %}
 </nav>
-{% if is_today %}
-<p class="mt-5 flex flex-wrap gap-2">{% for k, title in kinds %}<a class="btn-quiet" href="{% url 'hadith_list' k %}">{{ title }}</a>{% endfor %}</p>
-{% endif %}
-<p class="mt-6 text-sm text-navy/60">النص منقول كما ورد في مجموعة hadith-api (Unlicense). لا تتضمن المنصة حكماً على الأسانيد، ويُرجع لأهل العلم في التخريج والفقه.</p>
+<p class="mt-5 flex flex-wrap gap-2">
+  <a class="btn-quiet" href="{% url 'hadith_list' 'nabawi' %}">الأحاديث النبوية</a>
+  <a class="btn-quiet" href="{% url 'hadith_list' 'qudsi' %}">الأحاديث القدسية</a>
+  <a class="btn-quiet" href="{% url 'narrator_list' %}">الرواة</a>
+</p>
 {% endblock %}

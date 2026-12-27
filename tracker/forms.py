@@ -5,7 +5,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from . import quran
-from .models import Recording
+from .models import Hadith, Narrator, Recording
 
 
 def _looks_like_mp3(head: bytes) -> bool:
@@ -111,3 +111,21 @@ class ProcessForm(forms.Form):
         if start is not None and end is not None and end <= start:
             raise ValidationError("نهاية المقطع يجب أن تكون بعد بدايته.")
         return data
+
+
+class NarratorForm(forms.ModelForm):
+    class Meta:
+        model = Narrator
+        fields = ["name", "full_name", "lifespan", "bio", "bio_source"]
+        widgets = {"bio": forms.Textarea(attrs={"rows": 8})}
+
+
+class HadithForm(forms.ModelForm):
+    class Meta:
+        model = Hadith
+        fields = ["kind", "number", "title", "matn", "isnad", "narrator", "takhrij", "sharh", "sharh_source", "is_published"]
+        widgets = {
+            "matn": forms.Textarea(attrs={"rows": 6}),
+            "isnad": forms.Textarea(attrs={"rows": 4}),
+            "sharh": forms.Textarea(attrs={"rows": 10}),
+        }

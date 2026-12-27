@@ -358,47 +358,93 @@ class EditorViewTests(BaseCase):
 from datetime import date
 
 from . import hadith
-from .models import HadithExplanation
+from .models import Hadith, Narrator
 
 
-class HadithTests(TestCase):
-    def test_collections(self):
-        self.assertEqual(len(hadith.collection("nabawi")["items"]), 42)
-        self.assertEqual(len(hadith.collection("qudsi")["items"]), 40)
-        h = hadith.get("nabawi", 1)
-        self.assertIn("إنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ", h["text"])  # text is copied unchanged
-        self.assertEqual((h["kind_ar"], h["n"], h["total"]), ("حديث نبوي", 1, 42))
+class HadithDatabaseTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.staff = User.objects.create_user("staff", password="correct-horse-battery", is_staff=True)
+        self.narr = Narrator.objects.create(name="أبو هريرة", bio="تعريف تجريبي", bio_source="مصدر تجريبي")
 
-    def test_daily_pick_is_stable_alternates_and_covers_all(self):
-        d = date(2026, 12, 27)
-        self.assertEqual(hadith.of_the_day(d), hadith.of_the_day(d))
-        self.assertNotEqual(hadith.of_the_day(d)["kind"], hadith.of_the_day(date(2026, 12, 28))["kind"])
-        seen = {(x["kind"], x["n"]) for i in range(200) for x in [hadith.of_the_day(date.fromordinal(739000 + i))]}
-        self.assertEqual(len(seen), 82)
+    def mk(self, kind="nabawi", matn="نص تجريبي", published=True, **kw):
+        return Hadith.objects.create(kind=kind, matn=matn, is_published=published, **kw)
 
-    def test_pages_are_public_and_numbered(self):
-        for url in (reverse("hadith_today"), reverse("hadith_list", args=["qudsi"]),
-                    reverse("hadith_detail", args=["nabawi", 12])):
-            self.assertEqual(self.client.get(url).status_code, 200, url)
-        body = self.client.get(reverse("hadith_detail", args=["qudsi", 5])).content.decode()
-        self.assertIn("حديث قدسي", body)
-        self.assertIn("حديث رقم", body)
+    def test_numbers_are_assigned_per_kind_and_unique(self):
+        a, b, q = self.mk(), self.mk(), self.mk("qudsi")
+        self.assertEqual((a.number, b.number, q.number), (1, 2, 1))
+        from django.db import IntegrityError, transaction
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Hadith.objects.create(kind="nabawi", number=1, matn="x")
 
-    def test_no_raw_markup_in_page(self):
-        for n in range(1, 41):
-            body = self.client.get(reverse("hadith_detail", args=["qudsi", n])).content.decode()
-            self.assertNotIn("&lt;br", body)
-            self.assertNotIn("<br>", body.split("<blockquote")[1].split("</blockquote>")[0])
+    def test_drafts_are_hidden_from_public(self):
+        d = self.mk(published=False, matn="مسودة سرية")
+        self.assertEqual(self.client.get(reverse("hadith_detail", args=["nabawi", d.number])).status_code, 404)
+        self.assertNotContains(self.client.get(reverse("hadith_list", args=["nabawi"])), "مسودة سرية")
+        self.assertContains(self.client.get(reverse("hadith_today")), "لا توجد أحاديث منشورة")
 
-    def test_bad_numbers_404(self):
-        for url in (reverse("hadith_detail", args=["qudsi", 41]), reverse("hadith_detail", args=["nabawi", 0]),
-                    reverse("hadith_detail", args=["other", 1]), reverse("hadith_list", args=["other"])):
-            self.assertEqual(self.client.get(url).status_code, 404, url)
+    def test_detail_shows_every_field(self):
+        h = self.mk(matn="المتن هنا", isnad="الإسناد هنا", narrator=self.narr, takhrij="رواه فلان",
+                    sharh="الشرح هنا", sharh_source="كتاب الشرح")
+        body = self.client.get(reverse("hadith_detail", args=["nabawi", h.number])).content.decode()
+        for needle in ("المتن هنا", "الإسناد هنا", "أبو هريرة", "رواه فلان", "الشرح هنا", "كتاب الشرح", "حديث نبوي"):
+            self.assertIn(needle, body)
 
-    def test_explanation_shown_with_source_else_placeholder(self):
-        url = reverse("hadith_detail", args=["nabawi", 2])
-        self.assertContains(self.client.get(url), "لم يُضف شرح")
-        HadithExplanation.objects.create(kind="nabawi", number=2, text="شرح تجريبي", source="كتاب كذا")
-        r = self.client.get(url)
-        self.assertContains(r, "شرح تجريبي")
-        self.assertContains(r, "كتاب كذا")
+    def test_text_is_escaped(self):
+        h = self.mk(matn="<script>alert(1)</script>")
+        body = self.client.get(reverse("hadith_detail", args=["nabawi", h.number])).content.decode()
+        self.assertNotIn("<script>alert(1)</script>", body)
+
+    def test_daily_pick_alternates_and_falls_back(self):
+        d1, d2 = date(2026, 12, 27), date(2026, 12, 28)
+        self.assertIsNone(hadith.of_the_day(d1))
+        n = self.mk()
+        self.assertEqual(hadith.of_the_day(d1), n)  # only one kind exists
+        q = self.mk("qudsi")
+        self.assertEqual({hadith.of_the_day(d1).kind, hadith.of_the_day(d2).kind}, {"nabawi", "qudsi"})
+        self.assertEqual(hadith.of_the_day(d1), hadith.of_the_day(d1))
+
+    def test_narrator_pages_only_with_published_hadith(self):
+        self.mk(published=False, narrator=self.narr)
+        self.assertEqual(self.client.get(reverse("narrator_detail", args=[self.narr.pk])).status_code, 404)
+        self.mk(narrator=self.narr)
+        r = self.client.get(reverse("narrator_detail", args=[self.narr.pk]))
+        self.assertContains(r, "تعريف تجريبي")
+        self.assertContains(r, "مصدر تجريبي")
+
+    def test_studio_requires_staff(self):
+        for url in (reverse("studio_hadith_list"), reverse("studio_hadith_new"), reverse("studio_narrator_new")):
+            self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(self.alice)  # logged in but not staff
+        for url in (reverse("studio_hadith_list"), reverse("studio_hadith_new"), reverse("studio_narrator_new")):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 302)
+            self.assertIn("/login/", r["Location"])
+        r = self.client.post(reverse("studio_hadith_new"), {"kind": "nabawi", "matn": "x"})
+        self.assertEqual(Hadith.objects.count(), 0)
+
+    def test_staff_can_write_and_publish(self):
+        self.client.force_login(self.staff)
+        r = self.client.post(reverse("studio_narrator_new"), {"name": "عائشة", "bio": "تعريف"})
+        self.assertEqual(r.status_code, 302)
+        nar = Narrator.objects.get(name="عائشة")
+        r = self.client.post(reverse("studio_hadith_new"), {
+            "kind": "qudsi", "matn": "متن", "isnad": "إسناد", "narrator": nar.pk, "takhrij": "رواه مسلم",
+            "sharh": "شرح", "sharh_source": "بيدي", "is_published": "on"})
+        self.assertEqual(r.status_code, 302)
+        h = Hadith.objects.get()
+        self.assertEqual((h.kind, h.number, h.narrator, h.is_published), ("qudsi", 1, nar, True))
+        r = self.client.post(reverse("studio_hadith_edit", args=[h.pk]), {"kind": "qudsi", "number": 1, "matn": "متن معدل"})
+        self.assertEqual(r.status_code, 302)
+        h.refresh_from_db()
+        self.assertEqual((h.matn, h.is_published), ("متن معدل", False))  # unchecked box unpublishes
+        self.client.post(reverse("studio_hadith_delete", args=[h.pk]))
+        self.assertEqual(Hadith.objects.count(), 0)
+        self.client.post(reverse("studio_narrator_delete", args=[nar.pk]))
+        self.assertEqual(Narrator.objects.filter(name="عائشة").count(), 0)
+
+    def test_deleting_narrator_keeps_hadith(self):
+        h = self.mk(narrator=self.narr)
+        self.narr.delete()
+        h.refresh_from_db()
+        self.assertIsNone(h.narrator)

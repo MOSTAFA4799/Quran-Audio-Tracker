@@ -1,0 +1,9 @@
+{% extends "tracker/base.html" %}
+{% block title %}حذف{% endblock %}
+{% block content %}
+<form method="post" class="card max-w-xl space-y-4">{% csrf_token %}
+  <h1 class="text-2xl font-bold">حذف {{ label }}؟</h1>
+  <p>{{ obj }}</p>
+  <div class="flex gap-3"><button class="btn-danger" type="submit">حذف نهائي</button><a class="btn-quiet" href="{% url back %}">إلغاء</a></div>
+</form>
+{% endblock %}

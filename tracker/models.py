@@ -78,17 +78,53 @@ class Recording(models.Model):
         return f"{self.surah}:{self.start_ayah}-{self.end_ayah}"
 
 
-class HadithExplanation(models.Model):
-    """A short explanation written or quoted by the owner. The source is required, so nothing unsourced is shown."""
+class Narrator(models.Model):
+    """A narrator (راوي) with a short biography. Written by the owner."""
 
-    kind = models.CharField(max_length=10, choices=[("nabawi", "نبوي"), ("qudsi", "قدسي")])
-    number = models.PositiveSmallIntegerField()
-    text = models.TextField(max_length=3000)
-    source = models.CharField(max_length=200, help_text="اسم الكتاب أو الشيخ الذي أُخذ منه الشرح")
+    name = models.CharField("اسم الراوي", max_length=150, unique=True)
+    full_name = models.CharField("الاسم الكامل والنسب", max_length=250, blank=True)
+    lifespan = models.CharField("الميلاد والوفاة", max_length=120, blank=True)
+    bio = models.TextField("التعريف بالراوي", max_length=5000, blank=True)
+    bio_source = models.CharField("مصدر التعريف", max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["kind", "number"], name="uniq_hadith_expl")]
+        ordering = ["name"]
 
     def __str__(self):
-        return f"{self.kind} {self.number}"
+        return self.name
+
+
+class Hadith(models.Model):
+    """A hadith written by the owner: text (matn), chain (isnad), narrator, source and explanation."""
+
+    KIND_CHOICES = [("nabawi", "حديث نبوي"), ("qudsi", "حديث قدسي")]
+
+    kind = models.CharField("النوع", max_length=10, choices=KIND_CHOICES, default="nabawi")
+    number = models.PositiveIntegerField("الرقم", null=True, blank=True, help_text="اتركه فارغاً ليُرقَّم تلقائياً")
+    title = models.CharField("عنوان (اختياري)", max_length=150, blank=True)
+    matn = models.TextField("المتن", max_length=5000)
+    isnad = models.TextField("الإسناد", max_length=3000, blank=True)
+    narrator = models.ForeignKey(Narrator, verbose_name="الراوي", null=True, blank=True,
+                                 on_delete=models.SET_NULL, related_name="hadiths")
+    takhrij = models.CharField("المصدر والتخريج", max_length=250, blank=True,
+                               help_text="مثال: رواه البخاري، كتاب كذا، رقم كذا")
+    sharh = models.TextField("الشرح", max_length=8000, blank=True)
+    sharh_source = models.CharField("مصدر الشرح", max_length=200, blank=True)
+    is_published = models.BooleanField("منشور", default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["kind", "number"]
+        constraints = [models.UniqueConstraint(fields=["kind", "number"], name="uniq_hadith_kind_number")]
+
+    def save(self, *args, **kwargs):
+        if self.number is None:
+            last = Hadith.objects.filter(kind=self.kind).aggregate(m=models.Max("number"))["m"] or 0
+            self.number = last + 1
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.get_kind_display()} {self.number}"

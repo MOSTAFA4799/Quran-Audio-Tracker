@@ -1,37 +1,24 @@
-"""Static hadith collections (Forty Hadith of an-Nawawi, Forty Hadith Qudsi) and the daily pick."""
-import json
-import re
+"""Daily hadith pick from the hadith the owner has written and published."""
 from datetime import date
-from functools import lru_cache
-from pathlib import Path
+
+from .models import Hadith
 
 KINDS = {"nabawi": "حديث نبوي", "qudsi": "حديث قدسي"}
 
 
-@lru_cache(maxsize=1)
-def _load():
-    return json.loads((Path(__file__).parent / "data" / "hadith.json").read_text(encoding="utf-8"))
-
-
-def collection(kind):
-    if kind not in KINDS:
-        raise KeyError(kind)
-    return _load()[kind]
-
-
-def get(kind, number):
-    items = collection(kind)["items"]
-    if not 1 <= number <= len(items):
-        raise KeyError(number)
-    c = collection(kind)
-    return {"kind": kind, "kind_ar": KINDS[kind], "n": number, "total": len(items),
-            "text": items[number - 1]["text"], "collection": c["title"],
-            "lines": [ln.strip() for ln in re.split(r"<br\s*/?>", items[number - 1]["text"]) if ln.strip()]}
+def published(kind=None):
+    qs = Hadith.objects.filter(is_published=True).select_related("narrator")
+    return qs.filter(kind=kind) if kind else qs
 
 
 def of_the_day(day: date):
-    """Alternates nabawi and qudsi by day and walks each collection in order, repeating when finished."""
+    """Alternate nabawi and qudsi by day among published entries; use the other kind if one is empty."""
     ordinal = day.toordinal()
-    kind = "nabawi" if ordinal % 2 == 0 else "qudsi"
-    size = len(collection(kind)["items"])
-    return get(kind, (ordinal // 2) % size + 1)
+    order = ["nabawi", "qudsi"] if ordinal % 2 == 0 else ["qudsi", "nabawi"]
+    for kind in order:
+        items = list(published(kind).order_by("number"))
+        if items:
+            both = all(published(k).exists() for k in KINDS)
+            idx = (ordinal // 2) % len(items) if both else ordinal % len(items)
+            return items[idx]
+    return None

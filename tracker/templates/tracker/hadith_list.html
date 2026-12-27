@@ -1,10 +1,14 @@
 {% extends "tracker/public_base.html" %}
-{% block title %}{{ c.title }}{% endblock %}
+{% block title %}{{ kind_ar }}{% endblock %}
 {% block content %}
 <a class="text-teal" href="{% url 'hadith_today' %}">← حديث اليوم</a>
-<h1 class="mt-2 text-3xl font-bold">{{ c.title }}</h1>
-<p class="text-navy/70">{{ kind_ar }} · <span class="num">{{ numbers|length }}</span> حديثاً</p>
-<ol class="mt-5 grid grid-cols-5 gap-2 sm:grid-cols-8 md:grid-cols-10">
-  {% for n in numbers %}<li><a class="num card block !p-3 text-center font-bold hover:border-teal" href="{% url 'hadith_detail' kind n %}">{{ n }}</a></li>{% endfor %}
+<h1 class="mt-2 text-3xl font-bold">{% if kind == 'qudsi' %}الأحاديث القدسية{% else %}الأحاديث النبوية{% endif %}</h1>
+<ol class="mt-5 space-y-2">
+  {% for h in items %}
+  <li><a class="card flex items-baseline gap-3 hover:border-teal" href="{% url 'hadith_detail' h.kind h.number %}">
+    <span class="num font-bold text-teal">{{ h.number }}</span>
+    <span class="truncate">{% if h.title %}{{ h.title }}{% else %}{{ h.matn|truncatechars:70 }}{% endif %}</span>
+  </a></li>
+  {% empty %}<li class="text-navy/70">لا توجد أحاديث منشورة بعد.</li>{% endfor %}
 </ol>
 {% endblock %}

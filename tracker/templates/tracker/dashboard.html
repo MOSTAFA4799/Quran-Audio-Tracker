@@ -23,6 +23,9 @@
 <a href="{% url 'hadith_today' %}" class="card mt-5 flex items-center justify-between hover:border-teal">
   <span class="font-bold">حديث اليوم</span><span class="text-teal">اقرأ ←</span>
 </a>
+{% if user.is_staff %}<a href="{% url 'studio_hadith_list' %}" class="card mt-3 flex items-center justify-between hover:border-teal">
+  <span class="font-bold">كتابة الأحاديث والرواة</span><span class="text-teal">افتح ←</span>
+</a>{% endif %}
 
 <div class="mt-5 grid gap-5 md:grid-cols-2">
   <section class="card">
