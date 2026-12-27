@@ -11,7 +11,7 @@ from . import audiofx, quran
 from datetime import date
 
 from .models import Background, Goal, Hadith, Narrator, Recording, VideoProject
-from .video import render
+from .video import render, translation
 
 
 def _looks_like_mp3(head: bytes) -> bool:
@@ -204,6 +204,8 @@ class GoalForm(forms.ModelForm):
 
 class VideoForm(forms.ModelForm):
     audio_source = forms.ChoiceField(label="الصوت المستخدم")
+    translation_key = forms.ChoiceField(label="ترجمة المعاني (اختياري)", required=False,
+                                        choices=[("", "بدون ترجمة"), *translation.CHOICES.items()])
     theme = forms.ChoiceField(label="المظهر", choices=[(k, v[0]) for k, v in render.THEMES.items()])
     orientation = forms.ChoiceField(label="المقاس", choices=[("landscape", "أفقي 1920×1080"), ("portrait", "رأسي 1080×1920")])
     align = forms.ChoiceField(label="المحاذاة", choices=[("center", "وسط"), ("right", "يمين"), ("left", "يسار")])
@@ -214,7 +216,7 @@ class VideoForm(forms.ModelForm):
 
     class Meta:
         model = VideoProject
-        fields = ["audio_source", "start_ayah", "end_ayah", "basmala", "theme", "background", "orientation",
+        fields = ["audio_source", "translation_key", "start_ayah", "end_ayah", "basmala", "theme", "background", "orientation",
                   "font_scale", "align", "position", "color", "scrim", "show_reference", "motion"]
         labels = {"start_ayah": "من الآية", "end_ayah": "إلى الآية", "basmala": "اعرض البسملة في البداية (إن قُرئت)",
                   "background": "خلفية من صورك (بدلاً من رسم المظهر)", "show_reference": "اكتب اسم السورة ورقم الآية",

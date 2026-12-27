@@ -16,10 +16,11 @@ from .forms import BackgroundForm, VideoForm
 from .models import Background, Recording, VideoProject
 from .video import project as video_project
 from .video import render as video_render
-from .video import text, timing
+from .video import text, timing, translation
 from .views import _serve_file, _signed_audio_url
 
 TIMING_FIELDS = ("audio_source", "start_ayah", "end_ayah", "basmala")
+TRANSLATION_FIELDS = ("translation_key", "start_ayah", "end_ayah", "basmala")
 
 
 def _project(request, pk):
@@ -35,8 +36,7 @@ def _retime(project):
     if not duration:
         raise audiofx.AudioFxError("تعذّر قراءة مدة الصوت.")
     project.duration_seconds = duration
-    segments = video_project.segments_of(project, video_render.Style(
-        orientation=project.orientation, font_scale=project.font_scale))
+    segments = video_project.segments_of(project, video_project.style_for(project))
     project.timings = video_project.approximate_timings(project, segments)
     project.timing_mode = "approximate"
 
@@ -79,7 +79,7 @@ def video_new(request):
 def video_edit(request, pk):
     project = _project(request, pk)
     jobs.expire_if_stale(project)
-    before = {f: getattr(project, f) for f in TIMING_FIELDS}
+    before = {f: getattr(project, f) for f in TIMING_FIELDS + TRANSLATION_FIELDS}
     form = VideoForm(request.POST or None, instance=project)
     if request.method == "POST":
         if project.active:
@@ -88,10 +88,16 @@ def video_edit(request, pk):
         if form.is_valid():
             saved = form.save(commit=False)
             try:
+                if not saved.translation_key:
+                    saved.translation = {}
+                elif (any(getattr(saved, f) != before[f] for f in TRANSLATION_FIELDS)
+                      or saved.translation.get("surah") != saved.recording.surah):
+                    saved.translation = translation.fetch(saved.translation_key, saved.recording.surah,
+                                                          saved.start_ayah, saved.end_ayah, saved.basmala)
                 if any(getattr(saved, f) != before[f] for f in TIMING_FIELDS):
                     _retime(saved)
                     messages.info(request, "تغيّر الصوت أو الآيات، فأُعيد التوقيت التقريبي.")
-            except audiofx.AudioFxError as exc:
+            except (audiofx.AudioFxError, translation.TranslationError) as exc:
                 messages.error(request, str(exc))
                 return redirect("video_edit", pk=pk)
             saved.stale = bool(saved.output)
@@ -102,7 +108,7 @@ def video_edit(request, pk):
 
     error, cues, rows = "", [], []
     try:
-        style = video_render.Style(orientation=project.orientation, font_scale=project.font_scale)
+        style = video_project.style_for(project)
         segments = video_project.segments_of(project, style)
         if not timing.problem(project.timings, len(segments), project.duration_seconds):
             stamp = int(project.updated_at.timestamp())
@@ -136,10 +142,7 @@ def video_frame(request, pk, segment, card):
     """segment 0 is the title card, 1.. are the basmala/ayah segments."""
     project = _project(request, pk)
     try:
-        style = video_render.Style(
-            theme=project.theme, orientation=project.orientation, font_scale=project.font_scale,
-            align=project.align, position=project.position, color=project.color, scrim=project.scrim,
-            show_reference=project.show_reference, motion=project.motion)
+        style = video_project.style_for(project)
         if project.background_id:
             with project.background.image.open("rb") as fh:
                 style = video_render.replace_background(style, io.BytesIO(fh.read()))

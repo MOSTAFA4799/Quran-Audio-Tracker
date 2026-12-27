@@ -39,6 +39,7 @@ class Style:
     show_reference: bool = True
     motion: bool = True
     background_path: object = ""  # an uploaded picture (path or file object), instead of the theme drawing
+    translation: object = None  # a snapshot from translation.fetch, or None
 
     @property
     def size(self):
@@ -56,6 +57,8 @@ class Style:
     @property
     def max_lines(self):
         cap = 3 if self.orientation == "landscape" else 5
+        if self.translation:
+            cap -= 1  # leave room for the translation under the verse
         return max(1, min(cap, int(self.size[1] * 0.6 // self.line_height)))
 
     @property
@@ -140,24 +143,57 @@ def _lines_layer(size, style, rows):
     return layer
 
 
+def _translation_lines(style, font, paragraph, height_left):
+    """The whole ayah's translation at the largest size that fits; it is never cut."""
+    for px in range(38, 21, -2):
+        lines = font.wrap(paragraph, px, style.max_width)
+        if len(lines) * round(px * 1.45) <= height_left:
+            return lines, px
+    raise text.TextError("الترجمة أطول من المساحة المتاحة. صغّر خط الآيات أو اختر «بدون ترجمة».")
+
+
 def card_layer(style, surah, segment, card_index):
     quran_font, caption = text.quran_font(), text.caption_font()
     w, h = style.size
     lines, px, lh = segment.cards[card_index], style.font_size, style.line_height
     block = lh * len(lines)
+    ref_px = round(px * 0.45)
+
+    # An ayah split over several cards keeps its full translation on each of them: the translation's
+    # words cannot be matched to the Arabic line breaks.
+    translated, small, paragraph = [], 24, ""
+    if style.translation:
+        paragraph = style.translation["ayahs"].get(str(segment.ayah))
+        if style.translation["surah"] != surah or not paragraph:  # never put one verse's meaning under another
+            raise text.TextError("الترجمة المحفوظة لا تطابق الآيات. اختر «بدون ترجمة» واحفظ، ثم اخترها من جديد.")
+    if paragraph:
+        latin = text.LatinFont()
+        room = h * 0.9 - block - (ref_px * 2.2 if style.show_reference else 0) - small * 3
+        translated, t_px = _translation_lines(style, latin, paragraph, room)
+        t_lh = round(t_px * 1.45)
+    extra = t_lh * len(translated) + small * 3 if translated else 0
+    total = block + extra + (ref_px * 2.2 if style.show_reference and translated else 0)
+
     if style.position == "top":
-        top = h * 0.12
+        top = h * (0.05 if translated else 0.12)
     elif style.position == "bottom":
-        top = h * (0.82 if style.orientation == "portrait" else 0.86) - block
+        floor = 0.95 if translated else (0.82 if style.orientation == "portrait" else 0.86)
+        top = h * floor - total
     else:
-        top = (h - block) / 2
+        top = (h - total) / 2
     rows = [(quran_font, line, px, round(top + lh * i + lh * 0.66), style.align) for i, line in enumerate(lines)]
+    y = top + block
+    if translated:
+        rows += [(latin, line, t_px, round(y + t_lh * (i + 0.8)), style.align) for i, line in enumerate(translated)]
+        y += t_lh * len(translated)
+        note = f"Translation of the meanings · {style.translation['name']} · QuranEnc.com v{style.translation['version']}"
+        rows.append((latin, note, small, round(y + small * 1.7), style.align))
+        y += small * 2.4
     if style.show_reference:
         label = f"سورة {text.surah_name(surah)}"
         if segment.ayah:
             label += f"   الآية {text.arabic_number(segment.ayah)}"
-        ref_px = round(px * 0.45)
-        rows.append((caption, label, ref_px, round(top + block + ref_px * 1.8), style.align))
+        rows.append((caption, label, ref_px, round(y + ref_px * 1.8), style.align))
     return _lines_layer(style.size, style, rows)
 
 

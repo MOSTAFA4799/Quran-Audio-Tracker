@@ -286,6 +286,8 @@ class VideoProject(models.Model):
     show_reference = models.BooleanField(default=True)
     motion = models.BooleanField(default=True)
 
+    translation_key = models.CharField(max_length=40, blank=True)
+    translation = models.JSONField(default=dict, blank=True)  # snapshot from QuranEnc: name, version, ayahs
     timings = models.JSONField(default=list)  # start second of each segment (basmala, then each ayah)
     timing_mode = models.CharField(max_length=12, choices=TIMING_MODES, default="approximate")
     duration_seconds = models.FloatField(default=0)  # of the audio the timings were made for

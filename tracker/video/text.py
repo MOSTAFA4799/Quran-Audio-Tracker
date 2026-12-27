@@ -92,17 +92,73 @@ class Font:
         x = x_left + self.width(text, size)
         for infos, positions in self._shape(text):  # first logical run sits at the right
             x -= sum(p.x_advance for p in positions) * scale
-            pen = x
-            for info, pos in zip(infos, positions):
-                self.ft.load_glyph(info.codepoint, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_NO_HINTING)
-                slot = self.ft.glyph
-                bitmap = slot.bitmap
-                if bitmap.width and bitmap.rows:
-                    glyph = Image.frombytes("L", (bitmap.width, bitmap.rows), bytes(bitmap.buffer), "raw", "L", bitmap.pitch)
-                    at = (round(pen + pos.x_offset * scale) + slot.bitmap_left,
-                          round(baseline - pos.y_offset * scale) - slot.bitmap_top)
-                    mask.paste(255, at, glyph)
-                pen += pos.x_advance * scale
+            _paint(mask, self.ft, infos, positions, scale, x, baseline)
+
+
+TRANSLATION_FONT = Path(__file__).resolve().parent / "NotoSans-Regular.ttf"
+_SALAWAT = "\ufdfa"  # the one sign in these translations that the Latin font lacks
+
+
+class LatinFont:
+    """Left-to-right lines of a translation. Never used for Quran text."""
+
+    def __init__(self):
+        self.faces = {False: self._face(TRANSLATION_FONT), True: self._face(CAPTION_FONT)}
+
+    @staticmethod
+    def _face(path):
+        face = hb.Face(hb.Blob.from_file_path(str(path)))
+        return hb.Font(face), freetype.Face(str(path)), face.upem
+
+    def _shape(self, line):
+        for part in re.split(f"({_SALAWAT})", line):
+            if not part:
+                continue
+            arabic = part == _SALAWAT
+            font, ft, upem = self.faces[arabic]
+            buf = hb.Buffer()
+            buf.add_str(part)
+            buf.direction = "rtl" if arabic else "ltr"
+            buf.script, buf.language = ("Arab", "ar") if arabic else ("Latn", "en")
+            hb.shape(font, buf)
+            if any(info.codepoint == 0 for info in buf.glyph_infos):
+                raise TextError("خط الترجمة لا يحتوي على أحد الرموز، فلن يُرسم بخط بديل.")
+            yield ft, upem, buf.glyph_infos, buf.glyph_positions
+
+    def width(self, line, size):
+        return sum(p.x_advance * size / upem for _, upem, _, positions in self._shape(line) for p in positions)
+
+    def draw(self, mask, line, size, x_left, baseline):
+        pen = x_left
+        for ft, upem, infos, positions in self._shape(line):
+            ft.set_pixel_sizes(0, size)
+            pen = _paint(mask, ft, infos, positions, size / upem, pen, baseline)
+
+    def wrap(self, paragraph, size, max_width):
+        lines, current = [], ""
+        for word in paragraph.split():
+            candidate = f"{current} {word}" if current else word
+            if current and self.width(candidate, size) > max_width:
+                lines.append(current)
+                current = word
+            else:
+                current = candidate
+        return lines + [current] if current else lines
+
+
+def _paint(mask, ft, infos, positions, scale, pen, baseline):
+    """Rasterise one shaped run from `pen` rightwards and return where it ends."""
+    for info, pos in zip(infos, positions):
+        ft.load_glyph(info.codepoint, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_NO_HINTING)
+        slot = ft.glyph
+        bitmap = slot.bitmap
+        if bitmap.width and bitmap.rows:
+            glyph = Image.frombytes("L", (bitmap.width, bitmap.rows), bytes(bitmap.buffer), "raw", "L", bitmap.pitch)
+            at = (round(pen + pos.x_offset * scale) + slot.bitmap_left,
+                  round(baseline - pos.y_offset * scale) - slot.bitmap_top)
+            mask.paste(255, at, glyph)
+        pen += pos.x_advance * scale
+    return pen
 
 
 def quran_font():

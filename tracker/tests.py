@@ -882,7 +882,7 @@ class VideoEngineTests(TestCase):
 
 @override_settings(AUDIO_JOBS_INLINE=True)
 @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
-class VideoViewTests(BaseCase):
+class VideoCase(BaseCase):
     def setUp(self):
         super().setUp()
         data = make_real_mp3(3)
@@ -902,6 +902,9 @@ class VideoViewTests(BaseCase):
         data.update(changes)
         return data
 
+
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class VideoViewTests(VideoCase):
     def test_new_project_is_labelled_approximate_and_previews(self):
         p = self.create()
         self.assertEqual((p.timing_mode, len(p.timings), p.basmala), ("approximate", 5, True))
@@ -1031,3 +1034,86 @@ class ActivityTests(BaseCase):
         ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", status="failed")
         self.client.force_login(self.alice)
         self.assertContains(self.client.get(reverse("dashboard")), "فشل")
+
+
+from unittest import mock
+
+from .video import translation as video_translation
+
+
+def fake_quranenc(path):
+    """Stands in for the QuranEnc API; the strings are placeholders, not translations."""
+    if path.startswith("translations/list"):
+        return {"translations": [{"key": "english_saheeh", "version": "9.9"}]}
+    if "/aya/" in path:
+        return {"result": {"sura": "1", "aya": "1", "translation": "placeholder opening"}}
+    sura = path.split("/")[3].split("?")[0]
+    return {"result": [{"sura": sura, "aya": str(a), "translation": f"placeholder {a}"} for a in range(1, 287)]}
+
+
+class TranslationTests(TestCase):
+    def test_snapshot_keeps_name_version_and_exact_text(self):
+        with mock.patch.object(video_translation, "_get", fake_quranenc):
+            snap = video_translation.fetch("english_saheeh", 112, 2, 3, True)
+        self.assertEqual((snap["version"], snap["surah"], snap["ayahs"]),
+                         ("9.9", 112, {"2": "placeholder 2", "3": "placeholder 3", "0": "placeholder opening"}))
+
+    def test_only_footnote_numbers_are_removed(self):
+        def marked(path):
+            data = fake_quranenc(path)
+            if "/sura/" in path:
+                data["result"][0]["translation"] = "word,[12] [is] word.[3]"
+            return data
+
+        with mock.patch.object(video_translation, "_get", marked):
+            snap = video_translation.fetch("english_saheeh", 112, 1, 1, False)
+        self.assertEqual(snap["ayahs"]["1"], "word, [is] word.")
+
+    def test_incomplete_or_unknown_is_rejected(self):
+        with mock.patch.object(video_translation, "_get", fake_quranenc):
+            for args in (("english_other", 112, 1, 2, False), ("english_saheeh", 2, 280, 290, False)):
+                with self.assertRaises(video_translation.TranslationError):
+                    video_translation.fetch(*args)
+
+    def test_longest_ayah_fits_both_sizes_without_cutting(self):
+        long_text = ("placeholder wording with āīū ḥ ʿ and ﷺ " * 40)[:1400].strip()
+        snap = {"surah": 2, "name": "x", "version": "1", "ayahs": {"282": long_text}}
+        for orientation in ("landscape", "portrait"):
+            style = video_render.Style(orientation=orientation, translation=snap)
+            (segment,) = video_render.build_segments(2, 282, 282, False, style)
+            for card in range(len(segment.cards)):
+                video_render.card_layer(style, 2, segment, card)
+        font = video_text.LatinFont()
+        self.assertEqual(" ".join(font.wrap(long_text, 24, 900)).split(), long_text.split())
+
+    def test_translation_of_another_verse_is_never_drawn(self):
+        style = video_render.Style(translation={"surah": 2, "name": "x", "version": "1", "ayahs": {"1": "placeholder"}})
+        (segment,) = video_render.build_segments(112, 1, 1, False, style)
+        with self.assertRaises(video_text.TextError):
+            video_render.card_layer(style, 112, segment, 0)
+
+
+@override_settings(AUDIO_JOBS_INLINE=True)
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class VideoTranslationViewTests(VideoCase):
+    def test_choose_fail_and_remove(self):
+        p = self.create()
+        url = reverse("video_edit", args=[p.pk])
+
+        def offline(path):
+            raise video_translation.TranslationError("offline")
+
+        with mock.patch.object(video_translation, "_get", offline):
+            self.client.post(url, self.settings_data(p, translation_key="english_saheeh"))
+        p.refresh_from_db()
+        self.assertEqual((p.translation_key, p.translation), ("", {}))
+        with mock.patch.object(video_translation, "_get", fake_quranenc):
+            self.client.post(url, self.settings_data(p, translation_key="english_saheeh"))
+        p.refresh_from_db()
+        self.assertEqual(sorted(p.translation["ayahs"]), ["0", "1", "2", "3", "4"])
+        r = self.client.get(reverse("video_frame", args=[p.pk, 2, 0]))
+        self.assertEqual(r.status_code, 200)
+        self.client.post(url, self.settings_data(p, translation_key=""))
+        p.refresh_from_db()
+        self.assertEqual(p.translation, {})
+

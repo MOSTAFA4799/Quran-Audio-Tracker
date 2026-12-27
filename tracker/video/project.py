@@ -23,15 +23,21 @@ def copy_local(fieldfile, target):
     return Path(target)
 
 
+def style_for(project, background=""):
+    """Every setting that affects layout, so the preview, timing and export always agree."""
+    return render.Style(
+        theme=project.theme, orientation=project.orientation, font_scale=project.font_scale, align=project.align,
+        position=project.position, color=project.color, scrim=project.scrim,
+        show_reference=project.show_reference, motion=project.motion, background_path=background,
+        translation=project.translation or None)
+
+
 def style_of(project, workdir):
     """`workdir` receives a local copy of an uploaded background."""
     path = ""
     if project.background_id:
         path = str(copy_local(project.background.image, Path(workdir, "background.jpg")))
-    return render.Style(
-        theme=project.theme, orientation=project.orientation, font_scale=project.font_scale, align=project.align,
-        position=project.position, color=project.color, scrim=project.scrim,
-        show_reference=project.show_reference, motion=project.motion, background_path=path)
+    return style_for(project, path)
 
 
 def segments_of(project, style):

@@ -84,5 +84,7 @@ three-band equaliser (±6 dB), gentle compression, loudness levelling and an opt
   The app does not detect words or ayahs in audio. A long ayah split over several cards is divided by estimate.
 - Export runs in the background with progress, cancel and retry. Nothing is ever published or uploaded elsewhere;
   "منشور" is only your own mark for the statistics. Limit: 30 minutes per video.
-- Translations are not included yet.
+- Optional English translation of the meanings (Saheeh International or Rowwad), fetched from QuranEnc.com
+  when you choose it and shown with its name and version. Footnotes are not shown. An ayah split over several
+  cards shows its whole translation on each. QuranEnc publishes no reuse terms; see `NOTICE.md`.
 - Export uses much more CPU and memory than the rest of the app and is untested on free hosting tiers.
