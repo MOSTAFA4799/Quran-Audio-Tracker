@@ -1,0 +1,12 @@
+{% extends "tracker/base.html" %}
+{% block title %}تأكيد الحذف{% endblock %}
+{% block content %}
+<div class="card mx-auto max-w-md">
+  <h1 class="text-xl font-bold">حذف {{ what }}؟</h1>
+  <p class="mt-2 text-navy/70">لا يمكن التراجع. التسجيل الصوتي نفسه لا يتأثر.</p>
+  <form method="post" class="mt-4 flex gap-2">{% csrf_token %}
+    <button class="btn-danger" type="submit">احذف</button>
+    <a class="btn-quiet" href="{{ back }}">تراجع</a>
+  </form>
+</div>
+{% endblock %}

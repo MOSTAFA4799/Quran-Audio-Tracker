@@ -11,6 +11,7 @@ Private tracker for your own recitation recordings (MP3). Upload a recording, ma
 - Statuses draft / reviewed / published, kept audio versions with their settings, goals and a history log.
 - Progress per surah (ayah strip + gaps you still need to record), per juz (30) and per hizb (60), plus a dashboard.
 - Quick upload from mobile or PC; "full surah" shortcut; edit range, or delete (file is removed too).
+- Quran video creator with verified verse text, and dashboard statistics.
 
 ## Completion rule
 An ayah counts only when a recording of that surah has an explicit ayah range covering it **and** its status is
@@ -73,3 +74,15 @@ three-band equaliser (±6 dB), gentle compression, loudness levelling and an opt
 - Saving a version with ambience needs a confirmation that you listened. Scholars differ on effects on recitation.
 - Processing runs in a background thread with progress and cancel; no queue server is needed. A server restart
   stops a running job, which is then reported as failed. Set `AUDIO_JOBS_INLINE=1` to run inside the request.
+
+## Video creator
+"الفيديو" turns a recording with a known ayah range into an MP4 (1920×1080 or 1080×1920, H.264/AAC). Needs `ffmpeg`.
+- Verse text comes from `quran-text` (hash-checked), shaped with HarfBuzz and drawn with FreeType. No image model.
+- Six themes drawn by code, or your own uploaded picture (re-encoded, location data removed, private).
+- Typography, colour, position, dimming, reference line, basmala and a slow background movement are adjustable.
+- **Timing is approximate** (by letter count) until you set it yourself by tapping at the start of each ayah.
+  The app does not detect words or ayahs in audio. A long ayah split over several cards is divided by estimate.
+- Export runs in the background with progress, cancel and retry. Nothing is ever published or uploaded elsewhere;
+  "منشور" is only your own mark for the statistics. Limit: 30 minutes per video.
+- Translations are not included yet.
+- Export uses much more CPU and memory than the rest of the app and is untested on free hosting tiers.

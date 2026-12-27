@@ -1,13 +1,17 @@
 import hashlib
+import io
 
 from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.utils import timezone
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from . import audiofx, quran
 from datetime import date
 
-from .models import Goal, Hadith, Narrator, Recording
+from .models import Background, Goal, Hadith, Narrator, Recording, VideoProject
+from .video import render
 
 
 def _looks_like_mp3(head: bytes) -> bool:
@@ -196,3 +200,70 @@ class GoalForm(forms.ModelForm):
         self.fields["target"].help_text = "لهدف الآيات أو التسجيلات فقط"
         if not self.instance.pk:
             self.fields["start_date"].initial = date.today()
+
+
+class VideoForm(forms.ModelForm):
+    audio_source = forms.ChoiceField(label="الصوت المستخدم")
+    theme = forms.ChoiceField(label="المظهر", choices=[(k, v[0]) for k, v in render.THEMES.items()])
+    orientation = forms.ChoiceField(label="المقاس", choices=[("landscape", "أفقي 1920×1080"), ("portrait", "رأسي 1080×1920")])
+    align = forms.ChoiceField(label="المحاذاة", choices=[("center", "وسط"), ("right", "يمين"), ("left", "يسار")])
+    position = forms.ChoiceField(label="موضع النص", choices=[("top", "أعلى"), ("center", "وسط"), ("bottom", "أسفل")])
+    font_scale = forms.IntegerField(label="حجم الخط (%)", min_value=60, max_value=150)
+    scrim = forms.IntegerField(label="تعتيم الخلفية لوضوح النص (%)", min_value=0, max_value=70)
+    color = forms.RegexField(label="لون النص", regex=r"^#[0-9a-fA-F]{6}$", widget=forms.TextInput(attrs={"type": "color"}))
+
+    class Meta:
+        model = VideoProject
+        fields = ["audio_source", "start_ayah", "end_ayah", "basmala", "theme", "background", "orientation",
+                  "font_scale", "align", "position", "color", "scrim", "show_reference", "motion"]
+        labels = {"start_ayah": "من الآية", "end_ayah": "إلى الآية", "basmala": "اعرض البسملة في البداية (إن قُرئت)",
+                  "background": "خلفية من صورك (بدلاً من رسم المظهر)", "show_reference": "اكتب اسم السورة ورقم الآية",
+                  "motion": "حركة هادئة للخلفية"}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        rec = self.instance.recording
+        self.fields["audio_source"].choices = [("original", "التسجيل الأصلي")] + [
+            (f"v{v.pk}", f"{v.preset_label} · {timezone.localtime(v.created_at):%m-%d %H:%M}") for v in rec.versions.all()]
+        self.fields["background"].queryset = Background.objects.filter(owner=self.instance.owner)
+        self.fields["background"].empty_label = "بدون، استخدم رسم المظهر"
+
+    def clean(self):
+        data = super().clean()
+        rec = self.instance.recording
+        start, end = data.get("start_ayah"), data.get("end_ayah")
+        if start and end and not (rec.start_ayah <= start <= end <= rec.end_ayah):
+            raise ValidationError(f"الآيات يجب أن تكون ضمن التسجيل ({rec.start_ayah}–{rec.end_ayah}).")
+        if data.get("basmala") and rec.surah in (1, 9):
+            self.add_error("basmala", "الفاتحة تبدأ بالبسملة كآية، والتوبة لا بسملة لها.")
+        return data
+
+
+class BackgroundForm(forms.Form):
+    name = forms.CharField(label="اسم الصورة", max_length=80)
+    credit = forms.CharField(label="المصدر والترخيص", max_length=200,
+                             help_text="مثال: تصويري، أو رابط الصورة واسم ترخيصها.")
+    image = forms.FileField(label="الصورة (JPG أو PNG أو WebP، حتى 10 ميجا)",
+                            widget=forms.FileInput(attrs={"accept": "image/jpeg,image/png,image/webp"}))
+    approved = forms.BooleanField(label="أملك حق استخدام هذه الصورة، وهي مناسبة لأن تُعرض خلف القرآن الكريم "
+                                        "(بلا أشخاص أو ما لا يليق)")
+
+    def clean_image(self):
+        f = self.cleaned_data["image"]
+        if f.size > 10 * 1024 * 1024:
+            raise ValidationError("حجم الصورة أكبر من 10 ميجابايت.")
+        try:
+            with Image.open(f) as img:
+                if img.format not in ("JPEG", "PNG", "WEBP"):
+                    raise ValidationError("الصيغة المسموحة: JPG أو PNG أو WebP.")
+                if img.width * img.height > 40_000_000:
+                    raise ValidationError("أبعاد الصورة كبيرة جداً.")
+                if max(img.size) < 1280:
+                    raise ValidationError("الصورة صغيرة؛ أقل عرض أو ارتفاع مقبول 1280 بكسل.")
+                clean = ImageOps.exif_transpose(img).convert("RGB")
+                clean.thumbnail((2600, 2600), Image.LANCZOS)
+                out = io.BytesIO()
+                clean.save(out, "JPEG", quality=90)  # re-encoded: no location or camera data is kept
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+            raise ValidationError("الملف ليس صورة صالحة.")
+        return out.getvalue()

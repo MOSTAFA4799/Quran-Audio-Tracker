@@ -5,12 +5,13 @@ that includes it AND the recording's status is "reviewed" or "published". Drafts
 without a range never count. Nothing is ever marked complete by any other path.
 """
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from django.db.models import Count, Sum
+from django.utils import timezone
 
 from . import quran
-from .models import COUNTED_STATUSES, Goal, Recording, RecordingEvent
+from .models import COUNTED_STATUSES, Goal, ProcessingJob, Recording, RecordingEvent, VideoProject
 
 
 @dataclass
@@ -123,12 +124,38 @@ def stats(user, cov=None):
         "by_status": {k: by_status.get(k, 0) for k, _ in [("draft", ""), ("reviewed", ""), ("published", "")]},
         "total": sum(by_status.values()),
         "hours": round(total_seconds / 3600, 1),
+        "minutes": round(total_seconds / 60),
         "has_duration": total_seconds > 0,
         "overall": cov.overall(),
         "surahs_complete": sum(1 for s in quran.surahs() if cov.surah(s.number).complete),
         "juz_complete": sum(1 for n in range(1, 31) if cov.unit("juz", n).complete),
         "uncounted": Recording.objects.filter(owner=user).exclude(status__in=COUNTED_STATUSES).count()
         + Recording.objects.filter(owner=user, status__in=COUNTED_STATUSES, start_ayah__isnull=True).count(),
+    }
+
+
+def week_start(today):
+    """The week runs Saturday to Friday."""
+    return today - timedelta(days=(today.weekday() - 5) % 7)
+
+
+def activity(user):
+    """Dashboard numbers beyond coverage: recent work, videos and background jobs."""
+    today = timezone.localdate()
+    recordings = Recording.objects.filter(owner=user)
+    videos = VideoProject.objects.filter(owner=user)
+    jobs = [{"what": f"صوت · {j.get_kind_display()}", "job": j}
+            for j in ProcessingJob.objects.filter(owner=user).select_related("recording").order_by("-created_at")[:5]]
+    jobs += [{"what": "تصدير فيديو", "job": v}
+             for v in videos.exclude(status="draft").select_related("recording").order_by("-updated_at")[:5]]
+    jobs.sort(key=lambda row: row["job"].updated_at, reverse=True)
+    return {
+        "week": recordings.filter(created_at__date__gte=week_start(today)).count(),
+        "month": recordings.filter(created_at__date__gte=today.replace(day=1)).count(),
+        "no_duration": recordings.filter(duration_seconds__isnull=True).count(),
+        "videos_published": videos.filter(published_at__isnull=False).count(),
+        "videos_exported": videos.exclude(output="").count(),
+        "jobs": jobs[:6],
     }
 
 

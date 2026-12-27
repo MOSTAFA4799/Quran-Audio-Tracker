@@ -38,6 +38,7 @@
     <div class="mt-3 flex flex-wrap gap-2">
       <a class="btn-quiet" href="{% url 'recording_edit' r.pk %}">تعديل</a>
       <a class="btn-quiet" href="{% url 'recording_enhance' r.pk %}">استوديو الصوت</a>
+      {% if r.has_range %}<form method="post" action="{% url 'video_new' %}">{% csrf_token %}<button class="btn-quiet" name="recording" value="{{ r.pk }}">أنشئ فيديو</button></form>{% endif %}
       <a class="btn-quiet" href="{% url 'recording_delete' r.pk %}">حذف</a>
     </div>
   </article>

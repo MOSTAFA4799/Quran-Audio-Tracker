@@ -236,6 +236,98 @@ def _delete_recording_file(sender, instance, **kwargs):
         instance.audio.delete(save=False)
 
 
+def background_upload_path(instance, filename):
+    return f"{instance.owner_id}/backgrounds/{uuid.uuid4().hex}.jpg"
+
+
+def video_upload_path(instance, filename):
+    return f"{instance.owner_id}/videos/{uuid.uuid4().hex}.mp4"
+
+
+class Background(models.Model):
+    """A picture the owner uploaded and confirmed they may use."""
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    name = models.CharField(max_length=80)
+    credit = models.CharField(max_length=200)  # where it came from and under what licence
+    image = models.FileField(upload_to=background_upload_path, storage=get_audio_storage, max_length=140)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def __str__(self):
+        return self.name
+
+
+class VideoProject(models.Model):
+    """Settings, timing and the latest export of one video. Nothing is ever published automatically."""
+
+    STATUSES = [("draft", "لم يُصدَّر بعد"), ("queued", "في الانتظار"), ("running", "جارٍ التصدير"),
+                ("done", "جاهز للتنزيل"), ("failed", "فشل التصدير"), ("cancelled", "أُلغي")]
+    ACTIVE = ("queued", "running")
+    TIMING_MODES = [("approximate", "تقريبي"), ("manual", "يدوي")]
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    recording = models.ForeignKey(Recording, on_delete=models.CASCADE, related_name="videos")
+    audio_source = models.CharField(max_length=20, default="original")  # "original" or "v<AudioVersion id>"
+    start_ayah = models.PositiveSmallIntegerField()
+    end_ayah = models.PositiveSmallIntegerField()
+    basmala = models.BooleanField(default=False)
+
+    theme = models.CharField(max_length=20, default="dawn")
+    background = models.ForeignKey(Background, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    orientation = models.CharField(max_length=10, default="landscape")
+    font_scale = models.PositiveSmallIntegerField(default=100)
+    align = models.CharField(max_length=10, default="center")
+    position = models.CharField(max_length=10, default="center")
+    color = models.CharField(max_length=7, default="#ffffff")
+    scrim = models.PositiveSmallIntegerField(default=30)
+    show_reference = models.BooleanField(default=True)
+    motion = models.BooleanField(default=True)
+
+    timings = models.JSONField(default=list)  # start second of each segment (basmala, then each ayah)
+    timing_mode = models.CharField(max_length=12, choices=TIMING_MODES, default="approximate")
+    duration_seconds = models.FloatField(default=0)  # of the audio the timings were made for
+
+    status = models.CharField(max_length=10, choices=STATUSES, default="draft")
+    progress = models.PositiveSmallIntegerField(default=0)
+    error = models.CharField(max_length=200, blank=True)
+    cancel_requested = models.BooleanField(default=False)
+    output = models.FileField(upload_to=video_upload_path, storage=get_audio_storage, max_length=140, blank=True)
+    exported_at = models.DateTimeField(null=True, blank=True)
+    stale = models.BooleanField(default=False)  # settings changed after the last export
+    published_at = models.DateTimeField(null=True, blank=True)  # marked by the owner; the app uploads nothing
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)  # heartbeat while exporting
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    @property
+    def active(self):
+        return self.status in self.ACTIVE
+
+    @property
+    def segment_count(self):
+        return self.end_ayah - self.start_ayah + 1 + int(self.basmala)
+
+
+@receiver(post_delete, sender=Background)
+def _delete_background_file(sender, instance, **kwargs):
+    if instance.image:
+        instance.image.delete(save=False)
+
+
+@receiver(post_delete, sender=VideoProject)
+def _delete_video_file(sender, instance, **kwargs):
+    if instance.output:
+        try:
+            instance.output.delete(save=False)
+        except PermissionError:  # Windows: still being played
+            logging.getLogger(__name__).warning("video file left behind: %s", instance.output.name)
+
+
 @receiver(post_delete, sender=ProcessingJob)
 def _delete_preview_file(sender, instance, **kwargs):
     if instance.output:

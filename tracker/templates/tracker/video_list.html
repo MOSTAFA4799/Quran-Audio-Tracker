@@ -1,0 +1,34 @@
+{% extends "tracker/base.html" %}
+{% block title %}الفيديو{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3">
+  <h1 class="text-2xl font-bold">فيديوهات التلاوة</h1>
+  <a class="btn-quiet" href="{% url 'backgrounds' %}">صور الخلفيات</a>
+</div>
+<p class="mt-1 text-sm text-navy/70">النص من مصحف المدينة (quran-text) بخط مجمع الملك فهد. لا يُنشر أي فيديو تلقائياً.</p>
+{% if not ffmpeg %}<p class="card mt-3">ffmpeg غير مثبّت على هذا الجهاز، فلا يمكن إنشاء الفيديو.</p>{% endif %}
+
+<section class="card field mt-4">
+  <h2 class="font-bold">فيديو جديد</h2>
+  {% if eligible %}
+  <form method="post" action="{% url 'video_new' %}" class="mt-2 flex flex-wrap items-end gap-2">{% csrf_token %}
+    <div class="min-w-0 flex-1"><label for="recording">التسجيل</label>
+      <select name="recording" id="recording">{% for r in eligible %}<option value="{{ r.pk }}">{{ r.surah_obj.name_ar }} {{ r.range_label }}{% if r.title %} · {{ r.title }}{% endif %}</option>{% endfor %}</select></div>
+    <button class="btn" type="submit"{% if not ffmpeg %} disabled{% endif %}>أنشئ مشروع فيديو</button>
+  </form>
+  {% else %}<p class="mt-2 text-navy/70">تحتاج تسجيلاً محدد الآيات أولاً. <a class="text-teal" href="{% url 'upload' %}">ارفع تسجيلاً</a> أو حدّد آيات تسجيل من المكتبة.</p>{% endif %}
+</section>
+
+<ul class="mt-4 space-y-3">
+  {% for p in projects %}
+  <li class="card">
+    <a class="flex flex-wrap items-baseline justify-between gap-2" href="{% url 'video_edit' p.pk %}">
+      <span class="font-bold">{{ p.recording.surah_obj.name_ar }} <span class="num">{{ p.start_ayah }}–{{ p.end_ayah }}</span></span>
+      <span class="rounded-full bg-tint px-3 py-1 text-sm text-teal">{{ p.get_status_display }}{% if p.active %} <span class="num">{{ p.progress }}%</span>{% endif %}</span>
+    </a>
+    <p class="mt-1 text-sm text-navy/70">{% if p.orientation == "portrait" %}رأسي{% else %}أفقي{% endif %} · <span class="num">{{ p.created_at|date:"Y-m-d" }}</span>{% if p.published_at %} · علّمته كمنشور{% endif %}{% if p.stale %} · تغيّرت الإعدادات بعد التصدير{% endif %}</p>
+    {% if p.output %}<a class="btn-quiet mt-2" href="{% url 'video_file' p.pk %}?download=1">تنزيل MP4</a>{% endif %}
+  </li>
+  {% empty %}<li class="card text-center"><p class="font-bold">لا توجد فيديوهات بعد</p><p class="mt-1 text-navy/70">اختر تسجيلاً بالأعلى لتبدأ.</p></li>{% endfor %}
+</ul>
+{% endblock %}

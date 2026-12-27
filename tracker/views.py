@@ -8,7 +8,7 @@ from django.core import signing
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db.models import Count, F, Q
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -18,8 +18,9 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from . import hadith, quran
 from . import audiofx, jobs
 from .forms import (EditForm, GoalForm, HadithForm, LibraryFilterForm, NarratorForm, ProcessForm, UploadForm)
-from .models import COUNTED_STATUSES, AudioVersion, Goal, Hadith, Narrator, ProcessingJob, Recording, RecordingEvent
-from .services import Coverage, goal_progress, log_event, stats
+from .models import (COUNTED_STATUSES, AudioVersion, Goal, Hadith, Narrator, ProcessingJob, Recording,
+                     RecordingEvent, VideoProject)
+from .services import Coverage, activity, goal_progress, log_event, stats
 
 AUDIO_SALT = "tracker.audio.v1"
 
@@ -71,7 +72,11 @@ def dashboard(request):
     goals = []
     for g in Goal.objects.filter(owner=request.user)[:3]:
         goals.append({"g": g, **goal_progress(g, request.user)})
+    for stale in [*ProcessingJob.objects.filter(owner=request.user, status__in=ProcessingJob.ACTIVE),
+                  *VideoProject.objects.filter(owner=request.user, status__in=VideoProject.ACTIVE)]:
+        jobs.expire_if_stale(stale)
     return render(request, "tracker/dashboard.html", {
+        "act": activity(request.user),
         "juz": juz, "started": started[:6], "st": stats(request.user, cov), "goals": goals,
         "events": RecordingEvent.objects.filter(owner=request.user)[:6],
         "counted_labels": "تمت المراجعة أو منشور",
@@ -190,14 +195,25 @@ def recording_delete(request, pk):
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)$")
 
 
-def _serve_file(request, fieldfile):
-    """Stream one stored audio file with Range support (needed for seeking on phones)."""
+def _read_slice(path, start, length):
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        while length > 0:
+            chunk = fh.read(min(length, 256 * 1024))
+            if not chunk:
+                return
+            length -= len(chunk)
+            yield chunk
+
+
+def _serve_file(request, fieldfile, content_type="audio/mpeg"):
+    """Stream one stored file with Range support (needed for seeking on phones)."""
     if settings.PRIVATE_AUDIO_BACKEND == "r2":
         return HttpResponseRedirect(fieldfile.storage.url(fieldfile.name))
 
     path = fieldfile.path
     size = fieldfile.size
-    headers = {"Accept-Ranges": "bytes", "Content-Type": "audio/mpeg", "Content-Disposition": "inline"}
+    headers = {"Accept-Ranges": "bytes", "Content-Type": content_type, "Content-Disposition": "inline"}
     m = _RANGE.match(request.headers.get("Range", ""))
     if m and (m.group(1) or m.group(2)):
         if m.group(1):
@@ -211,12 +227,10 @@ def _serve_file(request, fieldfile):
             resp = HttpResponse(status=416)
             resp["Content-Range"] = f"bytes */{size}"
             return resp
-        with open(path, "rb") as fh:
-            fh.seek(start)
-            body = fh.read(end - start + 1)
-        resp = HttpResponse(body, status=206)
+        length = end - start + 1
+        resp = StreamingHttpResponse(_read_slice(path, start, length), status=206)  # videos are large
         resp["Content-Range"] = f"bytes {start}-{end}/{size}"
-        resp["Content-Length"] = str(len(body))
+        resp["Content-Length"] = str(length)
     else:
         resp = FileResponse(open(path, "rb"))
         resp["Content-Length"] = str(size)
