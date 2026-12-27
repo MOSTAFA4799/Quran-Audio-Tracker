@@ -1,5 +1,6 @@
 """Static hadith collections (Forty Hadith of an-Nawawi, Forty Hadith Qudsi) and the daily pick."""
 import json
+import re
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -24,7 +25,8 @@ def get(kind, number):
         raise KeyError(number)
     c = collection(kind)
     return {"kind": kind, "kind_ar": KINDS[kind], "n": number, "total": len(items),
-            "text": items[number - 1]["text"], "collection": c["title"]}
+            "text": items[number - 1]["text"], "collection": c["title"],
+            "lines": [ln.strip() for ln in re.split(r"<br\s*/?>", items[number - 1]["text"]) if ln.strip()]}
 
 
 def of_the_day(day: date):

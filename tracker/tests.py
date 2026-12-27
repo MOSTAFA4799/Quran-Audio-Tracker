@@ -384,6 +384,12 @@ class HadithTests(TestCase):
         self.assertIn("حديث قدسي", body)
         self.assertIn("حديث رقم", body)
 
+    def test_no_raw_markup_in_page(self):
+        for n in range(1, 41):
+            body = self.client.get(reverse("hadith_detail", args=["qudsi", n])).content.decode()
+            self.assertNotIn("&lt;br", body)
+            self.assertNotIn("<br>", body.split("<blockquote")[1].split("</blockquote>")[0])
+
     def test_bad_numbers_404(self):
         for url in (reverse("hadith_detail", args=["qudsi", 41]), reverse("hadith_detail", args=["nabawi", 0]),
                     reverse("hadith_detail", args=["other", 1]), reverse("hadith_list", args=["other"])):
