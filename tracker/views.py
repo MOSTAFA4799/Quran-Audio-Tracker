@@ -1,3 +1,4 @@
+import io
 import re
 
 from django.conf import settings
@@ -7,17 +8,20 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core import signing
 from django.core.cache import cache
 from django.core.files.base import ContentFile
+from django.core.paginator import Paginator
+from django.db.models import Count, F, Q
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect
 from django.utils import timezone
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import hadith, quran
 from . import audiofx
-from .forms import EditForm, HadithForm, NarratorForm, ProcessForm, UploadForm
-from .models import Hadith, Narrator, Recording
-from .services import Coverage
+from .forms import (EditForm, GoalForm, HadithForm, LibraryFilterForm, NarratorForm, ProcessForm, UploadForm)
+from .models import COUNTED_STATUSES, AudioVersion, Goal, Hadith, Narrator, Recording, RecordingEvent
+from .services import Coverage, goal_progress, log_event, stats
 
 AUDIO_SALT = "tracker.audio.v1"
 
@@ -66,11 +70,13 @@ def dashboard(request):
     cov = Coverage(request.user)
     juz = [{"n": n, "p": cov.unit("juz", n)} for n in range(1, 31)]
     started = [r for r in _rows(cov, quran.surahs()) if 0 < r["p"].done < r["p"].total]
-    recent = Recording.objects.filter(owner=request.user).order_by("-created_at")[:5]
-    complete_surahs = sum(1 for s in quran.surahs() if cov.surah(s.number).complete)
+    goals = []
+    for g in Goal.objects.filter(owner=request.user)[:3]:
+        goals.append({"g": g, **goal_progress(g, request.user)})
     return render(request, "tracker/dashboard.html", {
-        "overall": cov.overall(), "juz": juz, "started": started[:6], "recent": recent,
-        "complete_surahs": complete_surahs, "total_recordings": sum(cov.counts.values()),
+        "juz": juz, "started": started[:6], "st": stats(request.user, cov), "goals": goals,
+        "events": RecordingEvent.objects.filter(owner=request.user)[:6],
+        "counted_labels": "تمت المراجعة أو منشور",
     })
 
 
@@ -136,7 +142,7 @@ def unit_detail(request, kind, number):
 @login_required
 @require_http_methods(["GET", "POST"])
 def upload(request):
-    initial = {"start_ayah": 1}
+    initial = {}
     if request.GET.get("surah", "").isdigit() and 1 <= int(request.GET["surah"]) <= 114:
         initial["surah"] = int(request.GET["surah"])
         if request.GET.get("from", "").isdigit():
@@ -146,6 +152,7 @@ def upload(request):
     form = UploadForm(request.POST or None, request.FILES or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         rec = form.save(owner=request.user)
+        log_event(request.user, rec, "uploaded", rec.get_status_display())
         messages.success(request, "تم حفظ التسجيل.")
         return redirect("surah_detail", number=rec.surah)
     return render(request, "tracker/upload.html", {"form": form, "surah_counts": {s.number: s.count for s in quran.surahs()}})
@@ -155,9 +162,14 @@ def upload(request):
 @require_http_methods(["GET", "POST"])
 def recording_edit(request, pk):
     rec = get_object_or_404(Recording, pk=pk, owner=request.user)
+    old_status = rec.status
     form = EditForm(request.POST or None, instance=rec)
     if request.method == "POST" and form.is_valid():
         form.save()
+        if rec.status != old_status:
+            log_event(request.user, rec, "status", f"{dict(Recording._meta.get_field('status').choices)[old_status]} ← {rec.get_status_display()}")
+        else:
+            log_event(request.user, rec, "edited")
         messages.success(request, "تم تحديث التسجيل.")
         return redirect("surah_detail", number=rec.surah)
     return render(request, "tracker/edit.html", {"form": form, "rec": rec, "audio_url": _signed_audio_url(rec, request.user),
@@ -170,7 +182,7 @@ def recording_delete(request, pk):
     rec = get_object_or_404(Recording, pk=pk, owner=request.user)
     if request.method == "POST":
         number = rec.surah
-        rec.delete_files()
+        log_event(request.user, rec, "deleted")
         rec.delete()
         messages.success(request, "تم حذف التسجيل.")
         return redirect("surah_detail", number=number)
@@ -226,8 +238,13 @@ def stream_audio(request, token):
     if data.get("u") != request.user.pk:
         raise Http404
     rec = get_object_or_404(Recording, pk=data["r"], owner=request.user)
-    version = data.get("v", "active")
-    f = {"original": rec.audio, "processed": rec.processed_audio}.get(version, rec.active_audio)
+    version = str(data.get("v", "active"))
+    if version == "original":
+        f = rec.audio
+    elif version.startswith("v") and version[1:].isdigit():
+        f = get_object_or_404(AudioVersion, pk=int(version[1:]), recording=rec).audio
+    else:
+        f = rec.active_audio
     if not f:
         raise Http404
     resp = _serve_file(request, f)
@@ -236,66 +253,91 @@ def stream_audio(request, token):
 
 
 # --- enhancement ----------------------------------------------------------------
+def _enhance_context(request, rec, form):
+    versions = list(rec.versions.all())
+    for v in versions:
+        v.url = _signed_audio_url(rec, request.user, f"v{v.pk}")
+    return {"form": form, "rec": rec, "ffmpeg": audiofx.available(), "versions": versions,
+            "orig_url": _signed_audio_url(rec, request.user, "original")}
+
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def recording_enhance(request, pk):
     rec = get_object_or_404(Recording, pk=pk, owner=request.user)
     form = ProcessForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
-        preset = form.cleaned_data["preset"]
+        cd = form.cleaned_data
         try:
             with rec.audio.open("rb") as src:
-                data = audiofx.process(
-                    src, preset,
-                    trim_start=form.cleaned_data.get("trim_start"), trim_end=form.cleaned_data.get("trim_end"),
-                    fade_in=form.cleaned_data.get("fade_in"), fade_out=form.cleaned_data.get("fade_out"),
-                )
+                data = audiofx.process(src, cd["preset"], trim_start=cd.get("trim_start"), trim_end=cd.get("trim_end"),
+                                       fade_in=cd.get("fade_in"), fade_out=cd.get("fade_out"))
         except audiofx.AudioFxError as exc:
             messages.error(request, str(exc))
         else:
-            if rec.processed_audio:
-                rec.processed_audio.delete(save=False)
-            rec.processed_audio.save("x.mp3", ContentFile(data), save=False)
-            rec.processing_preset = preset
-            rec.play_processed = False  # the owner listens first, then chooses
-            rec.save()
-            messages.success(request, "تم إنشاء النسخة المحرَّرة. اسمعها وقارنها بالأصلية ثم اختر.")
+            v = AudioVersion(recording=rec, preset=cd["preset"], trim_start=cd.get("trim_start"), trim_end=cd.get("trim_end"),
+                             fade_in=cd.get("fade_in"), fade_out=cd.get("fade_out"), size_bytes=len(data),
+                             duration_seconds=audiofx.duration_of(io.BytesIO(data)))
+            v.audio.save("x.mp3", ContentFile(data), save=False)  # the owner listens first, then chooses
+            v.save()
+            log_event(request.user, rec, "version_created", v.preset_label)
+            messages.success(request, "تم إنشاء نسخة جديدة. اسمعها وقارنها بالأصلية ثم اختر.")
             return redirect("recording_enhance", pk=rec.pk)
-    ctx = {"form": form, "rec": rec, "ffmpeg": audiofx.available(),
-           "orig_url": _signed_audio_url(rec, request.user, "original")}
-    if rec.processed_audio:
-        ctx["proc_url"] = _signed_audio_url(rec, request.user, "processed")
-    return render(request, "tracker/enhance.html", ctx)
+    return render(request, "tracker/enhance.html", _enhance_context(request, rec, form))
 
 
 @login_required
 @require_POST
 def recording_version(request, pk):
-    """Choose which version is played: action=use_processed, use_original or drop_processed."""
+    """action=use_original, or use_version / delete_version together with a version id."""
     rec = get_object_or_404(Recording, pk=pk, owner=request.user)
     action = request.POST.get("action")
-    if action == "use_processed" and rec.processed_audio:
-        rec.play_processed = True
-    elif action == "use_original":
-        rec.play_processed = False
-    elif action == "drop_processed":
-        if rec.processed_audio:
-            rec.processed_audio.delete(save=False)
-        rec.processed_audio = ""
-        rec.processing_preset = ""
-        rec.play_processed = False
+    if action == "use_original":
+        rec.active_version = None
+        rec.save(update_fields=["active_version", "updated_at"])
+        log_event(request.user, rec, "version_activated", "الأصلية")
+    elif action in ("use_version", "delete_version"):
+        vid = request.POST.get("version", "")
+        v = get_object_or_404(AudioVersion, pk=int(vid) if vid.isdigit() else 0, recording=rec)
+        if action == "use_version":
+            rec.active_version = v
+            rec.save(update_fields=["active_version", "updated_at"])
+            log_event(request.user, rec, "version_activated", v.preset_label)
+        else:
+            label = v.preset_label
+            v.delete()  # the file is removed by the post_delete handler; active_version falls back to null
+            log_event(request.user, rec, "version_deleted", label)
     else:
         raise Http404
-    rec.save()
     messages.success(request, "تم الحفظ.")
     return redirect("recording_enhance", pk=rec.pk)
 
 
+@login_required
+@require_POST
+def recording_status(request, pk):
+    """Explicitly move a recording between draft, reviewed and published."""
+    rec = get_object_or_404(Recording, pk=pk, owner=request.user)
+    new = request.POST.get("status")
+    if new not in dict(Recording._meta.get_field("status").choices):
+        raise Http404
+    if new != rec.status:
+        old = rec.get_status_display()
+        rec.status = new
+        rec.save(update_fields=["status", "updated_at"])
+        log_event(request.user, rec, "status", f"{old} ← {rec.get_status_display()}")
+        messages.success(request, "تم تغيير الحالة.")
+    target = request.POST.get("next", "")
+    if not url_has_allowed_host_and_scheme(target, {request.get_host()}, require_https=request.is_secure()):
+        target = "library"
+    return redirect(target)
+
+
 # --- public listening (no login; only recordings the owner chose to publish) ----------
 def listen_home(request):
-    public = Recording.objects.filter(is_public=True)
+    public = Recording.objects.filter(status="published")
     counts = {}
-    for surah, n in public.values_list("surah", "id"):
+    for surah, n in public.order_by().values_list("surah", "id"):
         counts[surah] = counts.get(surah, 0) + 1
     rows = [{"s": s, "n": counts[s.number]} for s in quran.surahs() if s.number in counts]
     return render(request, "tracker/listen_home.html", {"rows": rows, "total": sum(counts.values()),
@@ -306,12 +348,13 @@ def listen_surah(request, number):
     if not 1 <= number <= 114:
         raise Http404
     s = quran.get_surah(number)
-    recs = list(Recording.objects.filter(is_public=True, surah=number).order_by("start_ayah", "created_at"))
+    recs = list(Recording.objects.filter(status="published", surah=number).order_by(F("start_ayah").asc(nulls_last=True), "created_at"))
     if not recs:
         raise Http404
     bits = bytearray(s.count)
     for r in recs:
-        bits[r.start_ayah - 1 : r.end_ayah] = b"\x01" * r.ayah_total
+        if r.has_range:
+            bits[r.start_ayah - 1 : r.end_ayah] = b"\x01" * r.ayah_total
     cells = [{"n": i, "on": bool(b)} for i, b in enumerate(bits, 1)]
     return render(request, "tracker/listen_surah.html", {"s": s, "recs": recs, "cells": cells,
                                                          "done": sum(bits), "reciter": settings.RECITER_NAME})
@@ -319,13 +362,95 @@ def listen_surah(request, number):
 
 @require_GET
 def listen_audio(request, pk):
-    rec = get_object_or_404(Recording, pk=pk, is_public=True)
+    rec = get_object_or_404(Recording, pk=pk, status="published")
     f = rec.active_audio
     if not f:
         raise Http404
     resp = _serve_file(request, f)
     resp["Cache-Control"] = "public, max-age=300"
     return resp
+
+
+# --- library, history, goals ---------------------------------------------------------
+LIBRARY_PAGE_SIZE = 12
+
+
+@login_required
+def library(request):
+    form = LibraryFilterForm(request.GET or None)
+    qs = Recording.objects.filter(owner=request.user).annotate(n_versions=Count("versions"))
+    total_all = qs.count()
+    cd = form.cleaned_data if form.is_valid() else {}
+    q = (cd.get("q") or "").strip()
+    if q:
+        qs = qs.filter(Q(title__icontains=q) | Q(notes__icontains=q) | Q(surah__in=quran.search_surahs(q)))
+    if cd.get("surah"):
+        qs = qs.filter(surah=int(cd["surah"]))
+    if cd.get("status"):
+        qs = qs.filter(status=cd["status"])
+    if cd.get("versions") == "with":
+        qs = qs.filter(n_versions__gt=0)
+    elif cd.get("versions") == "without":
+        qs = qs.filter(n_versions=0)
+    if cd.get("range") == "with":
+        qs = qs.filter(start_ayah__isnull=False)
+    elif cd.get("range") == "without":
+        qs = qs.filter(start_ayah__isnull=True)
+    if cd.get("date_from"):
+        d = cd["date_from"]
+        qs = qs.filter(Q(recorded_on__gte=d) | Q(recorded_on__isnull=True, created_at__date__gte=d))
+    if cd.get("date_to"):
+        d = cd["date_to"]
+        qs = qs.filter(Q(recorded_on__lte=d) | Q(recorded_on__isnull=True, created_at__date__lte=d))
+    order = {"old": ["created_at"], "surah": ["surah", F("start_ayah").asc(nulls_last=True)],
+             "long": [F("duration_seconds").desc(nulls_last=True)]}.get(cd.get("sort"), ["-created_at"])
+    page = Paginator(qs.order_by(*order, "-id"), LIBRARY_PAGE_SIZE).get_page(request.GET.get("page"))
+    params = request.GET.copy()
+    params.pop("page", None)
+    return render(request, "tracker/library.html", {
+        "form": form, "page": page, "total_all": total_all, "filtered": bool(params),
+        "qs_params": params.urlencode(), "counted": COUNTED_STATUSES,
+    })
+
+
+@login_required
+def history(request):
+    page = Paginator(RecordingEvent.objects.filter(owner=request.user), 25).get_page(request.GET.get("page"))
+    return render(request, "tracker/history.html", {"page": page})
+
+
+@login_required
+def goals(request):
+    items = [{"g": g, "surah": quran.get_surah(g.surah) if g.surah else None, **goal_progress(g, request.user)}
+             for g in Goal.objects.filter(owner=request.user)]
+    return render(request, "tracker/goals.html", {"items": items})
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def goal_edit(request, pk=None):
+    goal = get_object_or_404(Goal, pk=pk, owner=request.user) if pk else None
+    form = GoalForm(request.POST or None, instance=goal)
+    if request.method == "POST" and form.is_valid():
+        g = form.save(commit=False)
+        g.owner = request.user
+        g.save()
+        messages.success(request, "تم حفظ الهدف.")
+        return redirect("goals")
+    return render(request, "tracker/studio_form.html", {
+        "form": form, "title": "تعديل هدف" if goal else "هدف جديد", "back": "goals", "back_label": "الأهداف",
+        "delete_url": reverse("goal_delete", args=[goal.pk]) if goal else None})
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def goal_delete(request, pk):
+    goal = get_object_or_404(Goal, pk=pk, owner=request.user)
+    if request.method == "POST":
+        goal.delete()
+        messages.success(request, "تم حذف الهدف.")
+        return redirect("goals")
+    return render(request, "tracker/studio_delete.html", {"obj": goal, "label": "الهدف", "back": "goals"})
 
 
 # --- hadith (public pages show published entries only) ------------------------------

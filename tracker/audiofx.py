@@ -80,3 +80,18 @@ def process(source_file, preset, trim_start=None, trim_end=None, fade_in=0.0, fa
         if run.returncode != 0 or not dst.exists():
             raise AudioFxError("فشلت معالجة الصوت.")
         return dst.read_bytes()
+
+
+def duration_of(fileobj):
+    """Duration in seconds of an uploaded/stored file, or None when ffprobe is missing or cannot read it."""
+    if not available():
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "probe.mp3")
+            with open(path, "wb") as fh:
+                for chunk in iter(lambda: fileobj.read(1024 * 1024), b""):
+                    fh.write(chunk)
+            return round(_duration(path), 2)
+    except (AudioFxError, subprocess.TimeoutExpired, OSError):
+        return None

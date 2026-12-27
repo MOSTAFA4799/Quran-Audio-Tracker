@@ -4,10 +4,18 @@ Private tracker for your own recitation recordings (MP3). Upload a recording, ma
 (for example Al-Baqarah 1–50), and see progress by surah, juz and hizb. Arabic RTL interface in the MS Lab identity.
 
 ## Features
-- Private login only (no public pages, no sign-up). One or more users; each sees only their own data.
-- Recordings per surah with ayah range; partial surahs are expected. Overlaps are merged when counting.
+- Private login, no sign-up. One or more users; each sees only their own data. The only public pages are
+  `/listen/` (published recordings) and the daily hadith.
+- Searchable library (title, notes, surah name) with filters, sorting and pagination.
+- Recordings per surah with an optional ayah range (give both ends or neither); partial surahs are expected.
+- Statuses draft / reviewed / published, kept audio versions with their settings, goals and a history log.
 - Progress per surah (ayah strip + gaps you still need to record), per juz (30) and per hizb (60), plus a dashboard.
 - Quick upload from mobile or PC; "full surah" shortcut; edit range, or delete (file is removed too).
+
+## Completion rule
+An ayah counts only when a recording of that surah has an explicit ayah range covering it **and** its status is
+"reviewed" or "published". Drafts and recordings without a range never count, and nothing is marked complete
+automatically. Overlapping ranges are counted once. The rule lives in `COUNTED_STATUSES` (`tracker/models.py`).
 
 ## Run locally
 ```bash
@@ -50,9 +58,9 @@ Later ideas: show the mushaf page with `quran-engine`, import in bulk, backup/ex
 3. Keep the bucket private (no public access, no custom domain). Playback uses short-lived presigned URLs.
 
 ## Public listening and audio enhancement
-- Recordings are private by default. Tick "نشر في صفحة الاستماع العامة" on a recording to show it at `/listen/`
-  (no login; only title, surah, ayah range, notes and the audio are exposed). Untick to take it down.
-- "محرر الصوت" (needs `ffmpeg` installed): waveform editor, drag to trim, fade in/out, and optional noise reduction + loudness levelling. It makes a separate MP3.
+- New recordings are private drafts. Set the status to "منشور" to show one at `/listen/`
+  (no login; only title, surah, ayah range, notes and the audio are exposed). Change the status to take it down.
+- "محرر الصوت" (needs `ffmpeg` installed): waveform editor, drag to trim, fade in/out, and optional noise reduction + loudness levelling. Each run keeps a new version with its settings.
   An optional very light room ambience (delays under 80 ms) is available; it is off by default and needs a confirmation
   that you listened and no letter is repeated or blurred. Scholars differ on effects on recitation, so ask a scholar you trust.
   The original is never changed; you choose which version plays.

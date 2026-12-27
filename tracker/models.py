@@ -3,6 +3,8 @@ import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 
 from . import quran
 from .storage import get_audio_storage
@@ -14,57 +16,72 @@ def audio_upload_path(instance, filename):
 
 
 def processed_upload_path(instance, filename):
-    return f"{instance.owner_id}/processed/{uuid.uuid4().hex}.mp3"
+    return f"{instance.recording.owner_id}/processed/{uuid.uuid4().hex}.mp3"
+
+
+STATUS_CHOICES = [("draft", "مسودة"), ("reviewed", "تمت المراجعة"), ("published", "منشور")]
+
+# The one place that defines what counts as "recorded": a recording counts toward an ayah only when
+# it has an explicit ayah range AND its status is one of these. Drafts never count.
+COUNTED_STATUSES = ("reviewed", "published")
 
 
 class Recording(models.Model):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="recordings")
     surah = models.PositiveSmallIntegerField()
-    start_ayah = models.PositiveSmallIntegerField()
-    end_ayah = models.PositiveSmallIntegerField()
+    start_ayah = models.PositiveSmallIntegerField(null=True, blank=True)
+    end_ayah = models.PositiveSmallIntegerField(null=True, blank=True)
     title = models.CharField(max_length=120, blank=True)
     notes = models.TextField(max_length=1000, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="draft")
     audio = models.FileField(upload_to=audio_upload_path, storage=get_audio_storage, max_length=120)
-    # Enhanced copy made from the original. The original is never modified.
-    processed_audio = models.FileField(upload_to=processed_upload_path, storage=get_audio_storage, max_length=140, blank=True)
-    processing_preset = models.CharField(max_length=10, blank=True)  # "", "clean" or "room"
-    play_processed = models.BooleanField(default=False)
-    is_public = models.BooleanField(default=False)
+    audio_format = models.CharField(max_length=10, default="mp3")
+    duration_seconds = models.FloatField(null=True, blank=True)
+    # The selected enhanced version; null means the original is played. Originals are never modified.
+    active_version = models.ForeignKey("AudioVersion", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     original_name = models.CharField(max_length=200, blank=True)
     size_bytes = models.PositiveBigIntegerField(default=0)
     sha256 = models.CharField(max_length=64, blank=True)
     recorded_on = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["surah", "start_ayah", "-created_at"]
-        indexes = [models.Index(fields=["owner", "surah"])]
+        indexes = [models.Index(fields=["owner", "surah"]), models.Index(fields=["owner", "status"])]
         constraints = [
-            models.CheckConstraint(condition=models.Q(start_ayah__gte=1), name="rec_start_ge_1"),
-            models.CheckConstraint(condition=models.Q(end_ayah__gte=models.F("start_ayah")), name="rec_end_ge_start"),
             models.CheckConstraint(condition=models.Q(surah__gte=1, surah__lte=114), name="rec_surah_1_114"),
+            models.CheckConstraint(
+                condition=models.Q(start_ayah__isnull=True, end_ayah__isnull=True)
+                | models.Q(start_ayah__gte=1, end_ayah__gte=models.F("start_ayah")),
+                name="rec_range_all_or_none",
+            ),
         ]
 
     def clean(self):
-        if self.surah and 1 <= self.surah <= 114:
+        if (self.start_ayah is None) != (self.end_ayah is None):
+            raise ValidationError("حدّد آية البداية والنهاية معاً أو اتركهما فارغتين.")
+        if self.surah and 1 <= self.surah <= 114 and self.start_ayah and self.end_ayah:
             count = quran.get_surah(self.surah).count
-            if self.start_ayah and self.end_ayah:
-                if self.end_ayah < self.start_ayah:
-                    raise ValidationError("آية النهاية يجب ألا تسبق آية البداية.")
-                if self.end_ayah > count:
-                    raise ValidationError(f"عدد آيات هذه السورة {count} فقط.")
+            if self.end_ayah < self.start_ayah:
+                raise ValidationError("آية النهاية يجب ألا تسبق آية البداية.")
+            if self.end_ayah > count:
+                raise ValidationError(f"عدد آيات هذه السورة {count} فقط.")
+
+    @property
+    def has_range(self):
+        return self.start_ayah is not None and self.end_ayah is not None
+
+    @property
+    def counts_toward_progress(self):
+        return self.has_range and self.status in COUNTED_STATUSES
 
     @property
     def active_audio(self):
-        """The version that is played: the enhanced copy only when it exists and is selected."""
-        if self.play_processed and self.processed_audio:
-            return self.processed_audio
+        """The file that is played: the selected enhanced version, otherwise the original."""
+        if self.active_version_id and self.active_version.audio:
+            return self.active_version.audio
         return self.audio
-
-    def delete_files(self):
-        for f in (self.audio, self.processed_audio):
-            if f:
-                f.delete(save=False)
 
     @property
     def surah_obj(self):
@@ -72,10 +89,100 @@ class Recording(models.Model):
 
     @property
     def ayah_total(self):
-        return self.end_ayah - self.start_ayah + 1
+        return self.end_ayah - self.start_ayah + 1 if self.has_range else None
+
+    @property
+    def range_label(self):
+        return f"{self.start_ayah}–{self.end_ayah}" if self.has_range else "آيات غير محددة"
 
     def __str__(self):
         return f"{self.surah}:{self.start_ayah}-{self.end_ayah}"
+
+
+class AudioVersion(models.Model):
+    """An edited copy of a recording with the settings that produced it (the version history)."""
+
+    recording = models.ForeignKey(Recording, on_delete=models.CASCADE, related_name="versions")
+    audio = models.FileField(upload_to=processed_upload_path, storage=get_audio_storage, max_length=140)
+    preset = models.CharField(max_length=10)  # none, clean or room
+    trim_start = models.FloatField(null=True, blank=True)
+    trim_end = models.FloatField(null=True, blank=True)
+    fade_in = models.FloatField(null=True, blank=True)
+    fade_out = models.FloatField(null=True, blank=True)
+    duration_seconds = models.FloatField(null=True, blank=True)
+    size_bytes = models.PositiveBigIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @property
+    def preset_label(self):
+        return {"none": "قص وتلاشي", "clean": "تنقية", "room": "تنقية + صدى خفيف"}.get(self.preset, self.preset)
+
+
+class RecordingEvent(models.Model):
+    """History log: what happened to which recording and when."""
+
+    KINDS = [("uploaded", "رفع"), ("edited", "تعديل"), ("status", "تغيير الحالة"), ("version_created", "نسخة جديدة"),
+             ("version_activated", "اعتماد نسخة"), ("version_deleted", "حذف نسخة"), ("deleted", "حذف تسجيل")]
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="events")
+    recording = models.ForeignKey(Recording, null=True, blank=True, on_delete=models.SET_NULL, related_name="events")
+    label = models.CharField(max_length=160)  # snapshot, survives deletion of the recording
+    kind = models.CharField(max_length=20, choices=KINDS)
+    detail = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["owner", "-created_at"])]
+
+
+class Goal(models.Model):
+    """A personal goal. Whether it is achieved is always computed by an explicit rule (services.goal_progress)."""
+
+    KINDS = [("surah", "تغطية سورة كاملة"), ("ayahs", "عدد آيات جديدة"), ("recordings", "عدد تسجيلات")]
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="goals")
+    title = models.CharField(max_length=120)
+    kind = models.CharField(max_length=12, choices=KINDS)
+    surah = models.PositiveSmallIntegerField(null=True, blank=True)
+    target = models.PositiveIntegerField(null=True, blank=True)
+    start_date = models.DateField()
+    deadline = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["deadline", "-created_at"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(kind="surah", surah__gte=1, surah__lte=114)
+                                   | models.Q(kind__in=["ayahs", "recordings"], target__gte=1),
+                                   name="goal_fields_match_kind"),
+        ]
+
+    def clean(self):
+        if self.kind == "surah" and not self.surah:
+            raise ValidationError("اختر السورة المستهدفة.")
+        if self.kind in ("ayahs", "recordings") and not self.target:
+            raise ValidationError("حدّد العدد المستهدف.")
+        if self.deadline and self.start_date and self.deadline < self.start_date:
+            raise ValidationError("المهلة قبل تاريخ البداية.")
+
+    def __str__(self):
+        return self.title
+
+
+@receiver(post_delete, sender=Recording)
+def _delete_recording_file(sender, instance, **kwargs):
+    if instance.audio:
+        instance.audio.delete(save=False)
+
+
+@receiver(post_delete, sender=AudioVersion)
+def _delete_version_file(sender, instance, **kwargs):
+    if instance.audio:
+        instance.audio.delete(save=False)
 
 
 class Narrator(models.Model):

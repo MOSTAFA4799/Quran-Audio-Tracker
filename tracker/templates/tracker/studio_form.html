@@ -1,7 +1,7 @@
 {% extends "tracker/base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<a class="text-teal" href="{% url back %}">← كتابة الأحاديث</a>
+<a class="text-teal" href="{% url back %}">← {{ back_label|default:"كتابة الأحاديث" }}</a>
 <h1 class="mb-4 mt-2 text-2xl font-bold">{{ title }}</h1>
 <form method="post" class="card field max-w-2xl space-y-4">{% csrf_token %}
   {{ form.non_field_errors }}

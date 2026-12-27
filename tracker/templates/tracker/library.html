@@ -1,0 +1,82 @@
+{% extends "tracker/base.html" %}
+{% block title %}المكتبة{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3">
+  <h1 class="text-2xl font-bold">مكتبة التلاوات</h1>
+  <a class="btn" href="{% url 'upload' %}">تسجيل جديد</a>
+</div>
+
+<form method="get" class="card field mt-4 space-y-3">
+  <div class="flex gap-2">
+    <div class="flex-1">{{ form.q }}</div>
+    <button class="btn" type="submit">بحث</button>
+  </div>
+  <details {% if filtered %}open{% endif %}>
+    <summary class="cursor-pointer font-bold text-teal">تصفية وترتيب</summary>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div><label for="{{ form.surah.id_for_label }}">{{ form.surah.label }}</label>{{ form.surah }}</div>
+      <div><label for="{{ form.status.id_for_label }}">{{ form.status.label }}</label>{{ form.status }}</div>
+      <div><label for="{{ form.sort.id_for_label }}">{{ form.sort.label }}</label>{{ form.sort }}</div>
+      <div><label for="{{ form.versions.id_for_label }}">{{ form.versions.label }}</label>{{ form.versions }}</div>
+      <div><label for="{{ form.range.id_for_label }}">{{ form.range.label }}</label>{{ form.range }}</div>
+      <div></div>
+      <div><label for="{{ form.date_from.id_for_label }}">{{ form.date_from.label }}</label>{{ form.date_from }}</div>
+      <div><label for="{{ form.date_to.id_for_label }}">{{ form.date_to.label }}</label>{{ form.date_to }}</div>
+    </div>
+    <a class="btn-quiet mt-3" href="{% url 'library' %}">مسح التصفية</a>
+  </details>
+</form>
+
+<p class="mt-4 text-sm text-navy/70"><span class="num">{{ page.paginator.count }}</span> من <span class="num">{{ total_all }}</span> تسجيل</p>
+
+<ul class="mt-2 space-y-3">
+  {% for rec in page %}
+  <li class="card" id="rec-{{ rec.pk }}">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 class="font-bold"><a class="hover:text-teal" href="{% url 'surah_detail' rec.surah %}">{{ rec.surah_obj.name_ar }}</a>
+        <span class="num text-navy/80">{{ rec.range_label }}</span>{% if rec.title %} · {{ rec.title }}{% endif %}</h2>
+      {% include "tracker/_status.html" %}
+    </div>
+    <p class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-navy/70">
+      <span class="num">{{ rec.recorded_on|default:rec.created_at|date:"Y-m-d" }}</span>
+      <span>{{ rec.audio_format|upper }}</span>
+      <span class="num">{% if rec.duration_seconds %}{{ rec.duration_seconds|floatformat:0 }} ثانية{% else %}المدة غير معروفة{% endif %}</span>
+      <span>{% if rec.n_versions %}<span class="num">{{ rec.n_versions }}</span> نسخة محرَّرة{% else %}الأصل فقط{% endif %}</span>
+    </p>
+    <p class="mt-1 text-sm {% if rec.status == 'draft' or not rec.has_range %}text-navy/60{% else %}text-teal{% endif %}">
+      {% if rec.counts_toward_progress %}يُحتسب في التقدم{% elif not rec.has_range %}لا يُحتسب: لم تُحدَّد الآيات{% else %}لا يُحتسب: الحالة مسودة{% endif %}
+    </p>
+    <div class="mt-3 flex flex-wrap gap-2">
+      <a class="btn-quiet" href="{% url 'recording_edit' rec.pk %}">تعديل</a>
+      <a class="btn-quiet" href="{% url 'recording_enhance' rec.pk %}">محرر الصوت</a>
+      <form method="post" action="{% url 'recording_status' rec.pk %}" class="flex gap-2">{% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        {% if rec.status != 'draft' %}<button class="btn-quiet" name="status" value="draft">إلى مسودة</button>{% endif %}
+        {% if rec.status != 'reviewed' %}<button class="btn-quiet" name="status" value="reviewed">تمت المراجعة</button>{% endif %}
+        {% if rec.status != 'published' %}<button class="btn-quiet" name="status" value="published">نشر</button>{% endif %}
+      </form>
+    </div>
+  </li>
+  {% empty %}
+  <li class="card text-center">
+    {% if total_all == 0 %}
+      <p class="text-lg font-bold">مكتبتك فارغة</p>
+      <p class="mt-1 text-navy/70">ارفع أول تلاوة لتظهر هنا مع حالتها ونسخها.</p>
+      <a class="btn mt-4" href="{% url 'upload' %}">ارفع تسجيلاً</a>
+    {% else %}
+      <p class="text-lg font-bold">لا توجد نتائج مطابقة</p>
+      <p class="mt-1 text-navy/70">جرّب كلمة أخرى أو امسح التصفية.</p>
+      <a class="btn-quiet mt-4" href="{% url 'library' %}">مسح التصفية</a>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+
+{% if page.paginator.num_pages > 1 %}
+<nav class="mt-5 flex items-center justify-between" aria-label="الصفحات">
+  {% if page.has_previous %}<a class="btn-quiet" href="?{% if qs_params %}{{ qs_params }}&{% endif %}page={{ page.previous_page_number }}">→ السابق</a>{% else %}<span></span>{% endif %}
+  <span class="num">{{ page.number }} / {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="btn-quiet" href="?{% if qs_params %}{{ qs_params }}&{% endif %}page={{ page.next_page_number }}">التالي ←</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

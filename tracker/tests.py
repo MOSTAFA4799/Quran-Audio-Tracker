@@ -43,10 +43,10 @@ class BaseCase(TestCase):
         self.alice = User.objects.create_user("alice", password="correct-horse-battery")
         self.bob = User.objects.create_user("bob", password="correct-horse-battery")
 
-    def make(self, owner, surah=1, start=1, end=3):
+    def make(self, owner, surah=1, start=1, end=3, status="reviewed", **kw):
         return Recording.objects.create(
-            owner=owner, surah=surah, start_ayah=start, end_ayah=end,
-            audio=SimpleUploadedFile("x.mp3", MP3), size_bytes=len(MP3),
+            owner=owner, surah=surah, start_ayah=start, end_ayah=end, status=status,
+            audio=SimpleUploadedFile("x.mp3", MP3), size_bytes=len(MP3), **kw,
         )
 
     def token(self, rec, user):
@@ -204,10 +204,8 @@ def make_real_mp3(seconds=2):
 
 class PublicListeningTests(BaseCase):
     def test_only_published_recordings_are_visible(self):
-        pub = self.make(self.alice, 1, 1, 3)
-        priv = self.make(self.alice, 2, 1, 5)
-        pub.is_public = True
-        pub.save()
+        pub = self.make(self.alice, 1, 1, 3, status="published")
+        priv = self.make(self.alice, 2, 1, 5, status="reviewed")  # reviewed is still private
         r = self.client.get(reverse("listen_home"))
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, "الفَاتِحة")
@@ -218,9 +216,7 @@ class PublicListeningTests(BaseCase):
         self.assertEqual(self.client.get(reverse("listen_audio", args=[priv.pk])).status_code, 404)
 
     def test_public_page_exposes_no_private_fields(self):
-        rec = self.make(self.alice, 1, 1, 3)
-        rec.is_public, rec.notes, rec.original_name = True, "ملاحظة", "secret-name.mp3"
-        rec.save()
+        rec = self.make(self.alice, 1, 1, 3, status="published", notes="ملاحظة", original_name="secret-name.mp3")
         body = self.client.get(reverse("listen_surah", args=[1])).content.decode()
         self.assertNotIn("secret-name", body)
         self.assertNotIn("alice", body)
@@ -231,7 +227,7 @@ class PublicListeningTests(BaseCase):
         r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1,
                                                  "start_ayah": 1, "end_ayah": 7})
         self.assertEqual(r.status_code, 302)
-        self.assertFalse(Recording.objects.get().is_public)
+        self.assertEqual(Recording.objects.get().status, "draft")
 
 
 @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
@@ -248,37 +244,35 @@ class EnhanceTests(BaseCase):
         r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
         self.assertEqual(r.status_code, 302)
         rec.refresh_from_db()
-        self.assertTrue(rec.processed_audio)
-        self.assertEqual(rec.processing_preset, "clean")
-        self.assertFalse(rec.play_processed)  # owner chooses after listening
+        v = rec.versions.get()
+        self.assertEqual(v.preset, "clean")
+        self.assertIsNone(rec.active_version_id)  # owner chooses after listening
         self.assertEqual(hashlib.sha256(Path(rec.audio.path).read_bytes()).hexdigest(), before)
-        self.assertGreater(Path(rec.processed_audio.path).stat().st_size, 1000)
+        self.assertGreater(Path(v.audio.path).stat().st_size, 1000)
+        self.assertGreater(v.duration_seconds, 1)
 
     def test_room_requires_confirmation(self):
         rec, _ = self.real(self.alice)
         self.client.force_login(self.alice)
         r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room"})
         self.assertEqual(r.status_code, 200)
-        rec.refresh_from_db()
-        self.assertFalse(rec.processed_audio)
+        self.assertEqual(rec.versions.count(), 0)
         r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room", "confirm_room": "on"})
         self.assertEqual(r.status_code, 302)
-        rec.refresh_from_db()
-        self.assertEqual(rec.processing_preset, "room")
+        self.assertEqual(rec.versions.get().preset, "room")
 
     def test_version_switch_and_public_serves_selected(self):
         rec, data = self.real(self.alice)
         self.client.force_login(self.alice)
         self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
+        Recording.objects.filter(pk=rec.pk).update(status="published")
+        v = rec.versions.get()
+        self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_version", "version": v.pk})
         rec.refresh_from_db()
-        rec.is_public = True
-        rec.save()
-        self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_processed"})
-        rec.refresh_from_db()
-        self.assertTrue(rec.play_processed)
+        self.assertEqual(rec.active_version_id, v.pk)
         self.client.logout()
         body = b"".join(self.client.get(reverse("listen_audio", args=[rec.pk])).streaming_content)
-        self.assertEqual(body, Path(rec.processed_audio.path).read_bytes())
+        self.assertEqual(body, Path(v.audio.path).read_bytes())
         self.client.force_login(self.alice)
         self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_original"})
         self.client.logout()
@@ -296,7 +290,7 @@ class EnhanceTests(BaseCase):
         self.client.force_login(self.alice)
         self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
         rec.refresh_from_db()
-        a, b = Path(rec.audio.path), Path(rec.processed_audio.path)
+        a, b = Path(rec.audio.path), Path(rec.versions.get().audio.path)
         self.client.post(reverse("recording_delete", args=[rec.pk]))
         self.assertFalse(a.exists() or b.exists())
 
@@ -350,8 +344,9 @@ class EditorViewTests(BaseCase):
         r = self.client.post(reverse("recording_enhance", args=[rec.pk]),
                              {"preset": "none", "trim_start": "1", "trim_end": "3.5", "fade_in": "0.3"})
         self.assertEqual(r.status_code, 302)
-        rec.refresh_from_db()
-        self.assertAlmostEqual(probe_duration(Path(rec.processed_audio.path).read_bytes()), 2.5, delta=0.25)
+        v = rec.versions.get()
+        self.assertAlmostEqual(probe_duration(Path(v.audio.path).read_bytes()), 2.5, delta=0.25)
+        self.assertEqual((v.trim_start, v.trim_end, v.fade_in), (1.0, 3.5, 0.3))  # settings are kept with the version
         bad = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "none", "trim_start": "5", "trim_end": "2"})
         self.assertEqual(bad.status_code, 200)
 
@@ -448,3 +443,223 @@ class HadithDatabaseTests(BaseCase):
         self.narr.delete()
         h.refresh_from_db()
         self.assertIsNone(h.narrator)
+
+
+from datetime import timedelta
+
+from django.utils import timezone
+
+from . import services
+from .models import AudioVersion, Goal, RecordingEvent
+
+
+class CompletionRuleTests(BaseCase):
+    def test_only_reviewed_or_published_with_range_count(self):
+        self.make(self.alice, 1, 1, 7, status="draft")
+        self.assertEqual(Coverage(self.alice).overall().done, 0)
+        self.make(self.alice, 1, 1, 3, status="reviewed")
+        self.assertEqual(Coverage(self.alice).surah(1).done, 3)
+        self.make(self.alice, 2, 1, 5, status="published")
+        self.assertEqual(Coverage(self.alice).overall().done, 8)
+        Recording.objects.create(owner=self.alice, surah=3, status="published", audio=SimpleUploadedFile("x.mp3", MP3))
+        self.assertEqual(Coverage(self.alice).surah(3).done, 0)  # no explicit range -> never counted
+
+    def test_surah_is_complete_only_when_every_ayah_is_counted(self):
+        self.make(self.alice, 1, 1, 6)
+        self.assertFalse(Coverage(self.alice).surah(1).complete)
+        self.make(self.alice, 1, 7, 7)
+        self.assertTrue(Coverage(self.alice).surah(1).complete)
+
+    def test_no_automatic_completion_on_upload(self):
+        self.client.force_login(self.alice)
+        self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1,
+                                             "start_ayah": 1, "end_ayah": 7})
+        self.assertEqual(Coverage(self.alice).overall().done, 0)  # a new upload is a draft
+        rec = Recording.objects.get()
+        self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "reviewed"})
+        self.assertEqual(Coverage(self.alice).overall().done, 7)
+
+    def test_range_must_be_given_in_full_or_not_at_all(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1, "start_ayah": 3})
+        self.assertEqual(r.status_code, 200)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1})
+        self.assertEqual(r.status_code, 302)
+        self.assertFalse(Recording.objects.get().has_range)
+
+    def test_dashboard_states_the_rule(self):
+        self.client.force_login(self.alice)
+        self.assertContains(self.client.get(reverse("dashboard")), "قاعدة الاحتساب")
+
+
+class StatusAndHistoryTests(BaseCase):
+    def test_status_change_is_owner_only_and_logged(self):
+        rec = self.make(self.alice, status="draft")
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "published"}).status_code, 404)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "bogus"}).status_code, 404)
+        self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "published"})
+        rec.refresh_from_db()
+        self.assertEqual(rec.status, "published")
+        self.assertEqual(RecordingEvent.objects.get(kind="status").owner, self.alice)
+
+    def test_history_survives_deletion_and_is_private(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 2, "start_ayah": 1, "end_ayah": 5})
+        rec = Recording.objects.get()
+        self.client.post(reverse("recording_delete", args=[rec.pk]))
+        kinds = list(RecordingEvent.objects.values_list("kind", flat=True))
+        self.assertEqual(set(kinds), {"uploaded", "deleted"})
+        self.assertContains(self.client.get(reverse("history")), "البَقَرَة")
+        self.client.force_login(self.bob)
+        self.assertNotContains(self.client.get(reverse("history")), "البَقَرَة")
+
+    def test_upload_records_format_and_duration(self):
+        self.client.force_login(self.alice)
+        data = make_real_mp3(3) if audiofx.available() else MP3
+        self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", data), "surah": 1})
+        rec = Recording.objects.get()
+        self.assertEqual(rec.audio_format, "mp3")
+        if audiofx.available():
+            self.assertAlmostEqual(rec.duration_seconds, 3.0, delta=0.3)
+
+
+class DisplayTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.alice)
+
+    def test_status_next_cannot_leave_the_site(self):
+        rec = self.make(self.alice, status="draft")
+        url = reverse("recording_status", args=[rec.pk])
+        r = self.client.post(url, {"status": "reviewed", "next": "//evil.example/x"})
+        self.assertEqual(r["Location"], reverse("library"))
+        r = self.client.post(url, {"status": "draft", "next": "/library/?page=2"})
+        self.assertEqual(r["Location"], "/library/?page=2")
+
+    def test_recording_date_and_surah_goal_name_are_readable(self):
+        self.make(self.alice, recorded_on=timezone.localdate().replace(day=1))
+        self.assertContains(self.client.get(reverse("library")), timezone.localdate().replace(day=1).isoformat())
+        Goal.objects.create(owner=self.alice, title="g", kind="surah", surah=18, start_date=timezone.localdate())
+        self.assertContains(self.client.get(reverse("goals")), quran.get_surah(18).name_ar)
+
+    def test_small_progress_is_not_shown_as_zero(self):
+        self.make(self.alice, 1, 1, 3)
+        self.assertContains(self.client.get(reverse("dashboard")), "&lt;1<span")
+
+
+class LibraryTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.alice)
+
+    def titles(self, **params):
+        r = self.client.get(reverse("library"), params)
+        self.assertEqual(r.status_code, 200)
+        return [x.title for x in r.context["page"]]
+
+    def test_empty_states(self):
+        self.assertContains(self.client.get(reverse("library")), "مكتبتك فارغة")
+        self.make(self.alice, title="أ")
+        self.assertContains(self.client.get(reverse("library"), {"q": "zzz"}), "لا توجد نتائج مطابقة")
+
+    def test_search_by_title_notes_and_surah_name(self):
+        self.make(self.alice, 18, 1, 10, title="مراجعة الصباح")
+        self.make(self.alice, 2, 1, 5, title="ثانية", notes="ملاحظة خاصة")
+        self.assertEqual(self.titles(q="الصباح"), ["مراجعة الصباح"])
+        self.assertEqual(self.titles(q="ملاحظة"), ["ثانية"])
+        self.assertEqual(self.titles(q="الكهف"), ["مراجعة الصباح"])  # surah name, ignoring diacritics
+        self.assertEqual(self.titles(q="بقره"), ["ثانية"])  # taa marbuta / spelling variants
+
+    def test_filters(self):
+        a = self.make(self.alice, 1, 1, 7, title="a", status="draft")
+        b = self.make(self.alice, 2, 1, 5, title="b", status="published")
+        c = Recording.objects.create(owner=self.alice, surah=3, title="c", status="reviewed", audio=SimpleUploadedFile("x.mp3", MP3))
+        AudioVersion.objects.create(recording=b, audio=SimpleUploadedFile("v.mp3", MP3), preset="clean")
+        self.assertEqual(self.titles(status="draft"), ["a"])
+        self.assertEqual(self.titles(surah="2"), ["b"])
+        self.assertEqual(self.titles(versions="with"), ["b"])
+        self.assertEqual(sorted(self.titles(versions="without")), ["a", "c"])
+        self.assertEqual(self.titles(range="without"), ["c"])
+        today = timezone.localdate().isoformat()
+        self.assertEqual(len(self.titles(date_from=today, date_to=today)), 3)
+        self.assertEqual(self.titles(date_from=(timezone.localdate() + timedelta(days=1)).isoformat()), [])
+        self.assertEqual(self.titles(sort="surah"), ["a", "b", "c"])
+
+    def test_pagination_keeps_filters(self):
+        for i in range(30):
+            self.make(self.alice, 1, 1, 2, title=f"t{i}", status="draft")
+        r = self.client.get(reverse("library"), {"status": "draft", "page": 2})
+        self.assertEqual(r.context["page"].number, 2)
+        self.assertEqual(len(r.context["page"]), 12)
+        self.assertContains(r, "?status=draft&page=3")
+        self.assertEqual(self.client.get(reverse("library"), {"page": 99}).status_code, 200)  # clamps to last page
+
+    def test_only_own_recordings(self):
+        self.make(self.bob, title="سر بوب")
+        self.assertEqual(self.titles(), [])
+
+    def test_bad_filter_values_do_not_break_the_page(self):
+        self.make(self.alice, title="x")
+        for params in ({"surah": "abc"}, {"status": "zzz"}, {"date_from": "not-a-date"}, {"sort": "??"}):
+            self.assertEqual(self.client.get(reverse("library"), params).status_code, 200)
+
+
+class GoalTests(BaseCase):
+    def test_recordings_goal_counts_only_counted_recordings_in_window(self):
+        today = timezone.localdate()
+        g = Goal.objects.create(owner=self.alice, title="g", kind="recordings", target=2, start_date=today - timedelta(days=7))
+        self.make(self.alice, status="draft")
+        self.make(self.alice, 1, 1, 2)
+        p = services.goal_progress(g, self.alice)
+        self.assertEqual((p["done"], p["achieved"]), (1, False))
+        self.make(self.alice, 2, 1, 2, recorded_on=today - timedelta(days=30))  # before the window
+        self.assertEqual(services.goal_progress(g, self.alice)["done"], 1)
+        self.make(self.alice, 2, 3, 4)
+        self.assertTrue(services.goal_progress(g, self.alice)["achieved"])
+
+    def test_ayahs_goal_counts_distinct_ayahs(self):
+        g = Goal.objects.create(owner=self.alice, title="g", kind="ayahs", target=5, start_date=timezone.localdate())
+        self.make(self.alice, 2, 1, 3)
+        self.make(self.alice, 2, 2, 4)  # overlap: ayahs 1-4 are 4 distinct ones
+        self.assertEqual(services.goal_progress(g, self.alice)["done"], 4)
+        self.make(self.alice, 3, 1, 1)
+        self.assertTrue(services.goal_progress(g, self.alice)["achieved"])
+
+    def test_surah_goal_needs_every_ayah(self):
+        g = Goal.objects.create(owner=self.alice, title="الفاتحة", kind="surah", surah=1, start_date=timezone.localdate())
+        self.make(self.alice, 1, 1, 6)
+        self.assertFalse(services.goal_progress(g, self.alice)["achieved"])
+        self.make(self.alice, 1, 7, 7)
+        self.assertTrue(services.goal_progress(g, self.alice)["achieved"])
+
+    def test_expired_only_when_not_achieved(self):
+        past = timezone.localdate() - timedelta(days=3)
+        g = Goal.objects.create(owner=self.alice, title="g", kind="recordings", target=1, start_date=past - timedelta(days=5), deadline=past)
+        self.assertTrue(services.goal_progress(g, self.alice)["expired"])
+        self.make(self.alice, recorded_on=past - timedelta(days=1))
+        p = services.goal_progress(g, self.alice)
+        self.assertTrue(p["achieved"] and not p["expired"])
+
+    def test_goal_pages_and_ownership(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("goal_new"), {"title": "ختمة رمضان", "kind": "recordings", "target": 3,
+                                                   "start_date": timezone.localdate().isoformat()})
+        self.assertEqual(r.status_code, 302)
+        g = Goal.objects.get()
+        self.assertContains(self.client.get(reverse("goals")), "ختمة رمضان")
+        bad = self.client.post(reverse("goal_new"), {"title": "x", "kind": "surah", "start_date": timezone.localdate().isoformat()})
+        self.assertEqual(bad.status_code, 200)  # surah goal needs a surah
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(reverse("goal_edit", args=[g.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("goal_delete", args=[g.pk])).status_code, 404)
+        self.assertNotContains(self.client.get(reverse("goals")), "ختمة رمضان")
+
+
+class SearchHelperTests(TestCase):
+    def test_normalization(self):
+        self.assertEqual(quran.search_surahs("الفاتحه"), [1])
+        self.assertEqual(quran.search_surahs("2"), [2])
+        self.assertIn(36, quran.search_surahs("يس"))
+        self.assertEqual(quran.search_surahs(""), [])
