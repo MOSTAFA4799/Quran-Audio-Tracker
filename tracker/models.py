@@ -76,3 +76,19 @@ class Recording(models.Model):
 
     def __str__(self):
         return f"{self.surah}:{self.start_ayah}-{self.end_ayah}"
+
+
+class HadithExplanation(models.Model):
+    """A short explanation written or quoted by the owner. The source is required, so nothing unsourced is shown."""
+
+    kind = models.CharField(max_length=10, choices=[("nabawi", "نبوي"), ("qudsi", "قدسي")])
+    number = models.PositiveSmallIntegerField()
+    text = models.TextField(max_length=3000)
+    source = models.CharField(max_length=200, help_text="اسم الكتاب أو الشيخ الذي أُخذ منه الشرح")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["kind", "number"], name="uniq_hadith_expl")]
+
+    def __str__(self):
+        return f"{self.kind} {self.number}"

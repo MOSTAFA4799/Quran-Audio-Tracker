@@ -8,14 +8,15 @@ from django.core import signing
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect
+from django.utils import timezone
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from . import quran
+from . import hadith, quran
 from . import audiofx
 from .forms import EditForm, ProcessForm, UploadForm
-from .models import Recording
+from .models import HadithExplanation, Recording
 from .services import Coverage
 
 AUDIO_SALT = "tracker.audio.v1"
@@ -325,3 +326,35 @@ def listen_audio(request, pk):
     resp = _serve_file(request, f)
     resp["Cache-Control"] = "public, max-age=300"
     return resp
+
+
+# --- hadith (public) ---------------------------------------------------------------
+def _hadith_ctx(item):
+    note = HadithExplanation.objects.filter(kind=item["kind"], number=item["n"]).first()
+    prev_n = item["n"] - 1 if item["n"] > 1 else None
+    next_n = item["n"] + 1 if item["n"] < item["total"] else None
+    return {"h": item, "note": note, "prev_n": prev_n, "next_n": next_n}
+
+
+def hadith_today(request):
+    item = hadith.of_the_day(timezone.localdate())
+    ctx = _hadith_ctx(item)
+    ctx["is_today"] = True
+    ctx["kinds"] = [(k, hadith.collection(k)["title"]) for k in hadith.KINDS]
+    return render(request, "tracker/hadith_detail.html", ctx)
+
+
+def hadith_list(request, kind):
+    if kind not in hadith.KINDS:
+        raise Http404
+    c = hadith.collection(kind)
+    return render(request, "tracker/hadith_list.html", {"kind": kind, "kind_ar": hadith.KINDS[kind], "c": c,
+                                                        "numbers": [i["n"] for i in c["items"]]})
+
+
+def hadith_detail(request, kind, number):
+    try:
+        item = hadith.get(kind, number)
+    except KeyError:
+        raise Http404
+    return render(request, "tracker/hadith_detail.html", _hadith_ctx(item))

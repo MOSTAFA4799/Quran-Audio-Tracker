@@ -23,6 +23,7 @@
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_juz' %}">الأجزاء</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_hizb' %}">الأحزاب</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'listen_home' %}">صفحة الاستماع</a>
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'hadith_today' %}">حديث اليوم</a>
       <a class="mr-2 rounded-lg bg-aqua px-4 py-2 font-bold text-navy hover:bg-white" href="{% url 'upload' %}">تسجيل جديد</a>
     </nav>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}

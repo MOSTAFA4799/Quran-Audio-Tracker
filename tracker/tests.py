@@ -354,3 +354,51 @@ class EditorViewTests(BaseCase):
         self.assertAlmostEqual(probe_duration(Path(rec.processed_audio.path).read_bytes()), 2.5, delta=0.25)
         bad = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "none", "trim_start": "5", "trim_end": "2"})
         self.assertEqual(bad.status_code, 200)
+
+from datetime import date
+
+from . import hadith
+from .models import HadithExplanation
+
+
+class HadithTests(TestCase):
+    def test_collections(self):
+        self.assertEqual(len(hadith.collection("nabawi")["items"]), 42)
+        self.assertEqual(len(hadith.collection("qudsi")["items"]), 40)
+        h = hadith.get("nabawi", 1)
+        self.assertIn("إنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ", h["text"])  # text is copied unchanged
+        self.assertEqual((h["kind_ar"], h["n"], h["total"]), ("حديث نبوي", 1, 42))
+
+    def test_daily_pick_is_stable_alternates_and_covers_all(self):
+        d = date(2026, 12, 27)
+        self.assertEqual(hadith.of_the_day(d), hadith.of_the_day(d))
+        self.assertNotEqual(hadith.of_the_day(d)["kind"], hadith.of_the_day(date(2026, 12, 28))["kind"])
+        seen = {(x["kind"], x["n"]) for i in range(200) for x in [hadith.of_the_day(date.fromordinal(739000 + i))]}
+        self.assertEqual(len(seen), 82)
+
+    def test_pages_are_public_and_numbered(self):
+        for url in (reverse("hadith_today"), reverse("hadith_list", args=["qudsi"]),
+                    reverse("hadith_detail", args=["nabawi", 12])):
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+        body = self.client.get(reverse("hadith_detail", args=["qudsi", 5])).content.decode()
+        self.assertIn("حديث قدسي", body)
+        self.assertIn("حديث رقم", body)
+
+    def test_no_raw_markup_in_page(self):
+        for n in range(1, 41):
+            body = self.client.get(reverse("hadith_detail", args=["qudsi", n])).content.decode()
+            self.assertNotIn("&lt;br", body)
+            self.assertNotIn("<br>", body.split("<blockquote")[1].split("</blockquote>")[0])
+
+    def test_bad_numbers_404(self):
+        for url in (reverse("hadith_detail", args=["qudsi", 41]), reverse("hadith_detail", args=["nabawi", 0]),
+                    reverse("hadith_detail", args=["other", 1]), reverse("hadith_list", args=["other"])):
+            self.assertEqual(self.client.get(url).status_code, 404, url)
+
+    def test_explanation_shown_with_source_else_placeholder(self):
+        url = reverse("hadith_detail", args=["nabawi", 2])
+        self.assertContains(self.client.get(url), "لم يُضف شرح")
+        HadithExplanation.objects.create(kind="nabawi", number=2, text="شرح تجريبي", source="كتاب كذا")
+        r = self.client.get(url)
+        self.assertContains(r, "شرح تجريبي")
+        self.assertContains(r, "كتاب كذا")
