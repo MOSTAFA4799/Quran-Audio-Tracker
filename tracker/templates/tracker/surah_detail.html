@@ -11,7 +11,7 @@
 </header>
 
 <section class="card mt-5">
-  <div class="flex justify-between"><h2 class="font-bold">تغطية الآيات</h2><span class="num">{{ p.done }} / {{ p.total }} · {{ p.percent }}%</span></div>
+  <div class="flex justify-between"><h2 class="font-bold">الآيات المحتسبة</h2><span class="num">{{ p.done }} / {{ p.total }} · {{ p.percent }}%</span></div>
   <div class="mt-4">{% include "tracker/_strip.html" with label=s.name_ar %}</div>
   <div class="mt-1 flex justify-between text-xs text-navy/60"><span class="num">1</span><span class="num">{{ s.count }}</span></div>
   {% if gaps %}
@@ -27,20 +27,17 @@
 <section class="mt-5">
   <h2 class="mb-3 font-bold">التسجيلات</h2>
   {% for r in recs %}
-  <article class="card mb-3">
+  <article class="card mb-3" id="rec-{{ r.pk }}">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <h3 class="font-bold">{% if r.title %}{{ r.title }} · {% endif %}الآيات <span class="num">{{ r.start_ayah }}–{{ r.end_ayah }}</span></h3>
-      <p class="flex flex-wrap gap-2 text-sm">
-        {% if r.is_public %}<span class="rounded-full bg-aqua/30 px-3 py-1 text-teal">منشور</span>{% else %}<span class="rounded-full bg-navy/10 px-3 py-1">خاص</span>{% endif %}
-        {% if r.play_processed and r.processed_audio %}<span class="rounded-full bg-tint px-3 py-1 text-teal">النسخة المحسّنة</span>{% endif %}
-      </p>
-      <span class="num text-sm text-navy/60">{{ r.created_at|date:"Y-m-d" }}</span>
+      <h3 class="font-bold">{% if r.title %}{{ r.title }} · {% endif %}{% if r.has_range %}الآيات <span class="num">{{ r.start_ayah }}–{{ r.end_ayah }}</span>{% else %}آيات غير محددة{% endif %}</h3>
+      {% include "tracker/_status.html" with rec=r %}
     </div>
+    <p class="mt-1 text-sm {% if r.counts_toward_progress %}text-teal{% else %}text-navy/60{% endif %}">{% if r.counts_toward_progress %}يُحتسب في التقدم{% elif not r.has_range %}لا يُحتسب: لم تُحدَّد الآيات{% else %}لا يُحتسب: الحالة مسودة{% endif %}{% if r.active_version_id %} · المُشغَّل: نسخة محرَّرة{% endif %}</p>
     <audio class="mt-3 w-full" controls preload="none" src="{{ r.audio_url }}"></audio>
     {% if r.notes %}<p class="mt-2 whitespace-pre-line text-navy/80">{{ r.notes }}</p>{% endif %}
-    <div class="mt-3 flex gap-2">
+    <div class="mt-3 flex flex-wrap gap-2">
       <a class="btn-quiet" href="{% url 'recording_edit' r.pk %}">تعديل</a>
-      <a class="btn-quiet" href="{% url 'recording_enhance' r.pk %}">محرر الصوت</a>
+      <a class="btn-quiet" href="{% url 'recording_enhance' r.pk %}">استوديو الصوت</a>
       <a class="btn-quiet" href="{% url 'recording_delete' r.pk %}">حذف</a>
     </div>
   </article>

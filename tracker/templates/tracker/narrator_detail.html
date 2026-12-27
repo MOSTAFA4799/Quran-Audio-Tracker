@@ -1,0 +1,15 @@
+{% extends "tracker/public_base.html" %}
+{% block title %}{{ n.name }}{% endblock %}
+{% block content %}
+<a class="text-teal" href="{% url 'narrator_list' %}">← الرواة</a>
+<h1 class="mt-2 text-3xl font-bold">{{ n.name }}</h1>
+{% if n.full_name %}<p class="text-navy/80">{{ n.full_name }}</p>{% endif %}
+{% if n.lifespan %}<p class="text-navy/70">{{ n.lifespan }}</p>{% endif %}
+{% if n.bio %}<section class="card mt-4"><h2 class="font-bold">التعريف بالراوي</h2>
+  <p class="mt-2 whitespace-pre-line leading-loose">{{ n.bio }}</p>
+  {% if n.bio_source %}<p class="mt-3 text-sm text-navy/70">المصدر: {{ n.bio_source }}</p>{% endif %}</section>{% endif %}
+<h2 class="mb-2 mt-6 font-bold">أحاديثه</h2>
+<ul class="space-y-2">
+  {% for h in items %}<li><a class="card block hover:border-teal" href="{% url 'hadith_detail' h.kind h.number %}"><span class="text-sm text-teal">{{ h.get_kind_display }} <span class="num">{{ h.number }}</span></span> · {{ h.matn|truncatechars:70 }}</a></li>{% endfor %}
+</ul>
+{% endblock %}

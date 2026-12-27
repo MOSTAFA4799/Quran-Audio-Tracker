@@ -1,0 +1,1 @@
+<span class="rounded-full px-3 py-1 text-sm {% if rec.status == 'published' %}bg-aqua/30 text-teal{% elif rec.status == 'reviewed' %}bg-blue/10 text-blue{% else %}bg-navy/10 text-navy{% endif %}">{{ rec.get_status_display }}</span>

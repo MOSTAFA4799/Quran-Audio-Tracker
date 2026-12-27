@@ -1,0 +1,23 @@
+{% extends "tracker/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<a class="text-teal" href="{% url back %}">← {{ back_label|default:"كتابة الأحاديث" }}</a>
+<h1 class="mb-4 mt-2 text-2xl font-bold">{{ title }}</h1>
+<form method="post" class="card field max-w-2xl space-y-4">{% csrf_token %}
+  {{ form.non_field_errors }}
+  {% for f in form %}
+  <div>
+    {% if f.field.widget.input_type == "checkbox" %}
+      <label class="flex items-center gap-3 !mb-0">{{ f }}<span>{{ f.label }}</span></label>
+    {% else %}
+      <label for="{{ f.id_for_label }}">{{ f.label }}</label>{{ f }}
+    {% endif %}
+    {% if f.help_text %}<p class="mt-1 text-sm text-navy/60">{{ f.help_text }}</p>{% endif %}{{ f.errors }}
+  </div>
+  {% endfor %}
+  <div class="flex flex-wrap gap-3">
+    <button class="btn" type="submit">حفظ</button>
+    {% if delete_url %}<a class="btn-quiet" href="{{ delete_url }}">حذف</a>{% endif %}
+  </div>
+</form>
+{% endblock %}

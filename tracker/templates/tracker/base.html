@@ -19,7 +19,9 @@
     </a>
     <nav class="hidden items-center gap-1 md:flex" aria-label="التنقل الرئيسي">
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'dashboard' %}">الرئيسية</a>
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'library' %}">المكتبة</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'surah_list' %}">السور</a>
+      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'goals' %}">الأهداف</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_juz' %}">الأجزاء</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_hizb' %}">الأحزاب</a>
       <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'listen_home' %}">صفحة الاستماع</a>
@@ -33,10 +35,10 @@
 </header>
 <nav class="fixed inset-x-0 bottom-0 z-10 grid grid-cols-5 border-t border-navy/10 bg-white text-center text-sm md:hidden" aria-label="التنقل">
   <a class="py-3" href="{% url 'dashboard' %}">الرئيسية</a>
-  <a class="py-3" href="{% url 'surah_list' %}">السور</a>
+  <a class="py-3" href="{% url 'library' %}">المكتبة</a>
   <a class="py-3 font-bold text-teal" href="{% url 'upload' %}">+ تسجيل</a>
-  <a class="py-3" href="{% url 'units_juz' %}">الأجزاء</a>
-  <a class="py-3" href="{% url 'units_hizb' %}">الأحزاب</a>
+  <a class="py-3" href="{% url 'surah_list' %}">السور</a>
+  <a class="py-3" href="{% url 'goals' %}">الأهداف</a>
 </nav>
 {% endif %}{% endblock %}
 <main class="mx-auto max-w-5xl px-4 py-6">

@@ -109,6 +109,7 @@
   });
   audio.addEventListener("pause", function () { playhead = null; draw(); });
   window.addEventListener("resize", resize);
+  form.addEventListener("reset", function () { setTimeout(readInputs, 0); });
 
   resize();
   if (parseInt(canvas.dataset.size || "0", 10) > MAX_BYTES) {

@@ -1,0 +1,26 @@
+{% extends "tracker/base.html" %}
+{% block title %}كتابة الأحاديث{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3">
+  <h1 class="text-2xl font-bold">كتابة الأحاديث</h1>
+  <div class="flex gap-2"><a class="btn" href="{% url 'studio_hadith_new' %}">حديث جديد</a><a class="btn-quiet" href="{% url 'studio_narrator_new' %}">راوٍ جديد</a></div>
+</div>
+<section class="mt-5">
+  <h2 class="mb-2 font-bold">الأحاديث</h2>
+  <ul class="space-y-2">
+    {% for h in items %}
+    <li><a class="card flex items-baseline justify-between gap-3 hover:border-teal" href="{% url 'studio_hadith_edit' h.pk %}">
+      <span class="truncate"><span class="num font-bold text-teal">{{ h.number }}</span> · {{ h.get_kind_display }} · {% if h.title %}{{ h.title }}{% else %}{{ h.matn|truncatechars:50 }}{% endif %}</span>
+      <span class="shrink-0 rounded-full px-3 py-1 text-sm {% if h.is_published %}bg-aqua/30 text-teal{% else %}bg-navy/10{% endif %}">{% if h.is_published %}منشور{% else %}مسودة{% endif %}</span>
+    </a></li>
+    {% empty %}<li class="text-navy/70">لم تكتب أحاديث بعد.</li>{% endfor %}
+  </ul>
+</section>
+<section class="mt-6">
+  <h2 class="mb-2 font-bold">الرواة</h2>
+  <ul class="grid gap-2 sm:grid-cols-2">
+    {% for n in narrators %}<li><a class="card block hover:border-teal" href="{% url 'studio_narrator_edit' n.pk %}">{{ n.name }}</a></li>
+    {% empty %}<li class="text-navy/70">لم تضف رواة بعد.</li>{% endfor %}
+  </ul>
+</section>
+{% endblock %}

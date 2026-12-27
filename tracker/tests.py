@@ -1,16 +1,24 @@
+import array
+import io
+import re
 import shutil
+import subprocess
 import tempfile
+import time
+import unittest
+from datetime import timedelta
 from pathlib import Path
 
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
-from . import quran
-from .models import Recording
+from . import audiofx, jobs, quran
+from .models import ProcessingJob, Recording, RecordingEvent
 from .services import Coverage
 from .views import AUDIO_SALT
 
@@ -43,10 +51,10 @@ class BaseCase(TestCase):
         self.alice = User.objects.create_user("alice", password="correct-horse-battery")
         self.bob = User.objects.create_user("bob", password="correct-horse-battery")
 
-    def make(self, owner, surah=1, start=1, end=3):
+    def make(self, owner, surah=1, start=1, end=3, status="reviewed", **kw):
         return Recording.objects.create(
-            owner=owner, surah=surah, start_ayah=start, end_ayah=end,
-            audio=SimpleUploadedFile("x.mp3", MP3), size_bytes=len(MP3),
+            owner=owner, surah=surah, start_ayah=start, end_ayah=end, status=status,
+            audio=SimpleUploadedFile("x.mp3", MP3), size_bytes=len(MP3), **kw,
         )
 
     def token(self, rec, user):
@@ -204,10 +212,8 @@ def make_real_mp3(seconds=2):
 
 class PublicListeningTests(BaseCase):
     def test_only_published_recordings_are_visible(self):
-        pub = self.make(self.alice, 1, 1, 3)
-        priv = self.make(self.alice, 2, 1, 5)
-        pub.is_public = True
-        pub.save()
+        pub = self.make(self.alice, 1, 1, 3, status="published")
+        priv = self.make(self.alice, 2, 1, 5, status="reviewed")  # reviewed is still private
         r = self.client.get(reverse("listen_home"))
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, "الفَاتِحة")
@@ -218,9 +224,7 @@ class PublicListeningTests(BaseCase):
         self.assertEqual(self.client.get(reverse("listen_audio", args=[priv.pk])).status_code, 404)
 
     def test_public_page_exposes_no_private_fields(self):
-        rec = self.make(self.alice, 1, 1, 3)
-        rec.is_public, rec.notes, rec.original_name = True, "ملاحظة", "secret-name.mp3"
-        rec.save()
+        rec = self.make(self.alice, 1, 1, 3, status="published", notes="ملاحظة", original_name="secret-name.mp3")
         body = self.client.get(reverse("listen_surah", args=[1])).content.decode()
         self.assertNotIn("secret-name", body)
         self.assertNotIn("alice", body)
@@ -231,174 +235,585 @@ class PublicListeningTests(BaseCase):
         r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1,
                                                  "start_ayah": 1, "end_ayah": 7})
         self.assertEqual(r.status_code, 302)
-        self.assertFalse(Recording.objects.get().is_public)
+        self.assertEqual(Recording.objects.get().status, "draft")
+
+
+def decode(data):
+    """Mono 16-bit samples of an audio file."""
+    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-f", "s16le", "-ac", "1", "-ar", "8000", "-"],
+                         input=data, capture_output=True, check=True)
+    return array.array("h", out.stdout)
+
+
+def peak(samples, start, end):
+    part = samples[int(start * 8000):int(end * 8000)]
+    return max(abs(v) for v in part) if part else 0
+
+
+def probe_duration(data):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-"],
+                         input=data, capture_output=True, check=True)
+    try:
+        return float(out.stdout)
+    except ValueError:  # piped MP3 has no duration header for ffprobe
+        return len(decode(data)) / 8000
+
+
+ALL_EFFECTS = {"noise": "medium", "highpass": True, "bass": 6, "mid": 6, "treble": 6, "compression": "gentle",
+               "reverb": "light", "loudness": "-16"}
 
 
 @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
-class EnhanceTests(BaseCase):
-    def real(self, owner):
-        data = make_real_mp3()
+class EngineTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.data = make_real_mp3(8)
+
+    def render(self, options, **kw):
+        return audiofx.render(io.BytesIO(self.data), options, **kw)
+
+    def test_trim_with_fades_keeps_audio(self):
+        # Regression: fades used to be timed on the untrimmed file, which saved a silent version.
+        out, info = self.render({"loudness": "off", "trim_start": 3, "trim_end": 7, "fade_in": 1, "fade_out": 1})
+        x = decode(out)
+        self.assertAlmostEqual(len(x) / 8000, 4.0, delta=0.15)
+        middle = peak(x, 1.5, 2.5)
+        self.assertGreater(middle, 1000)
+        self.assertLess(peak(x, 0, 0.15), middle * 0.4)  # faded in
+        self.assertLess(peak(x, len(x) / 8000 - 0.15, len(x) / 8000), middle * 0.4)  # faded out
+        self.assertEqual(info["start"], 3)
+
+    def test_every_effect_together_keeps_length_and_does_not_clip(self):
+        out, info = self.render(ALL_EFFECTS)
+        self.assertAlmostEqual(len(decode(out)) / 8000, 8.0, delta=0.2)  # no time stretching
+        self.assertLessEqual(info["peak_db"], -0.3)
+
+    def test_preview_is_a_short_excerpt_within_the_kept_part(self):
+        data = make_real_mp3(50)
+        out, info = audiofx.render(io.BytesIO(data), {"trim_start": 5}, excerpt_start=10)
+        self.assertAlmostEqual(len(decode(out)) / 8000, audiofx.PREVIEW_SECONDS, delta=0.2)
+        self.assertEqual(info["start"], 10)
+        _, info = audiofx.render(io.BytesIO(data), {"trim_start": 5, "trim_end": 20}, excerpt_start=0)
+        self.assertEqual(info["start"], 5)
+
+    def test_progress_is_reported_and_cancel_stops(self):
+        seen = []
+        self.render({}, on_progress=seen.append)
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreaterEqual(seen[-1], 95)
+        with self.assertRaises(audiofx.Cancelled):
+            self.render({}, should_cancel=lambda: True)
+
+    def test_invalid_input(self):
+        for bad in ({"trim_start": 5, "trim_end": 2}, {"fade_in": 9}, {"bass": 20}, {"reverb": "cathedral"}, {"pitch": 2}):
+            with self.assertRaises(audiofx.AudioFxError, msg=str(bad)):
+                self.render(bad)
+        with self.assertRaises(audiofx.AudioFxError):
+            audiofx.render(io.BytesIO(b"not audio"), {})
+
+    def test_silence_does_not_break_loudness_levelling(self):
+        silent = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=d=2", "-f", "mp3", "-"],
+                                capture_output=True, check=True).stdout
+        out, _ = audiofx.render(io.BytesIO(silent), {"loudness": "-16"})
+        self.assertTrue(out)
+
+
+class SettingsSafetyTests(TestCase):
+    def test_defaults_are_conservative(self):
+        self.assertEqual(audiofx.describe({}), ["ضبط المستوى -16 LUFS"])
+        self.assertEqual(audiofx.describe({"loudness": "off"}), [])
+        self.assertEqual(audiofx.tone_filters(audiofx.normalise({})), [])
+
+    def test_no_filter_changes_pitch_or_speed(self):
+        chain = ",".join(audiofx.tone_filters(audiofx.normalise(ALL_EFFECTS)))
+        for name in ("atempo", "asetrate", "rubberband", "afftfilt", "vibrato"):
+            self.assertNotIn(name, chain)
+
+    def test_reverb_delays_are_short(self):
+        # delays under 80 ms keep the effect a room tone, not a repeated syllable
+        for value in filter(None, audiofx.REVERB.values()):
+            delays = re.search(r"aecho=[\d.]+:[\d.]+:([\d|]+):", value).group(1).split("|")
+            self.assertTrue(all(int(d) < 80 for d in delays))
+
+
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+@override_settings(AUDIO_JOBS_INLINE=True)
+class StudioViewTests(BaseCase):
+    def real(self, owner, seconds=4, **kw):
+        data = make_real_mp3(seconds)
         return Recording.objects.create(owner=owner, surah=1, start_ayah=1, end_ayah=7,
-                                        audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data)), data
+                                        audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data), **kw), data
 
-    def test_clean_creates_copy_and_keeps_original(self):
+    def run_job(self, rec, action="save", **fields):
+        return self.client.post(reverse("recording_enhance", args=[rec.pk]), {"action": action, **fields},
+                                HTTP_ACCEPT="application/json")
+
+    def test_save_creates_a_version_and_keeps_the_original(self):
         rec, data = self.real(self.alice)
-        before = hashlib.sha256(Path(rec.audio.path).read_bytes()).hexdigest()
         self.client.force_login(self.alice)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
-        self.assertEqual(r.status_code, 302)
+        r = self.run_job(rec, noise="light", bass="2", loudness="-18")
+        self.assertEqual(r.status_code, 202)
+        self.assertEqual(r.json()["job"]["status"], "done")
+        v = rec.versions.get()
         rec.refresh_from_db()
-        self.assertTrue(rec.processed_audio)
-        self.assertEqual(rec.processing_preset, "clean")
-        self.assertFalse(rec.play_processed)  # owner chooses after listening
-        self.assertEqual(hashlib.sha256(Path(rec.audio.path).read_bytes()).hexdigest(), before)
-        self.assertGreater(Path(rec.processed_audio.path).stat().st_size, 1000)
+        self.assertIsNone(rec.active_version_id)  # owner chooses after listening
+        self.assertEqual(Path(rec.audio.path).read_bytes(), data)
+        self.assertEqual((v.settings["noise"], v.settings["bass"], v.settings["loudness"]), ("light", 2, "-18"))
+        self.assertIn("إزالة ضوضاء خفيفة", v.summary)
+        self.assertIsNotNone(v.peak_db)
+        self.assertEqual(RecordingEvent.objects.filter(kind="version_created").count(), 1)
+        self.assertContains(self.client.get(reverse("recording_enhance", args=[rec.pk])), "إزالة ضوضاء خفيفة")
 
-    def test_room_requires_confirmation(self):
+    def test_preview_is_playable_private_and_not_a_version(self):
         rec, _ = self.real(self.alice)
         self.client.force_login(self.alice)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room"})
+        job = self.run_job(rec, "preview", reverb="light").json()["job"]  # preview needs no confirmation
+        self.assertEqual((job["status"], rec.versions.count()), ("done", 0))
+        self.assertEqual(self.client.get(job["audio_url"]).status_code, 200)
+        preview_file = Path(ProcessingJob.objects.get().output.path)
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(job["audio_url"]).status_code, 404)
+        self.client.force_login(self.alice)
+        self.run_job(rec, "preview")  # a new run removes the old preview
+        self.assertFalse(preview_file.exists())
+        self.assertEqual(ProcessingJob.objects.count(), 1)
+
+    def test_saving_reverb_needs_confirmation(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        r = self.run_job(rec, reverb="very_light")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("الصدى", r.json()["error"])
+        self.assertEqual(self.run_job(rec, reverb="very_light", confirm_reverb="on").status_code, 202)
+        self.assertEqual(rec.versions.get().preset_label, "نسخة بصدى خفيف")
+
+    def test_saving_with_nothing_selected_is_refused(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.run_job(rec, loudness="off").status_code, 400)
+        self.assertEqual(rec.versions.count(), 0)
+
+    def test_form_post_without_javascript_redirects(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"action": "save", "loudness": "-16"})
+        self.assertRedirects(r, reverse("recording_enhance", args=[rec.pk]))
+        self.assertEqual(rec.versions.count(), 1)
+
+    def test_failure_is_recorded(self):
+        rec = self.make(self.alice)  # not real audio
+        self.client.force_login(self.alice)
+        job = self.run_job(rec, loudness="-16").json()["job"]
+        self.assertEqual(job["status"], "failed")
+        self.assertTrue(job["error"])
+
+    def test_one_job_at_a_time_cancel_and_stale(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        running = ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", status="running")
+        self.assertEqual(self.run_job(rec, loudness="-16").status_code, 409)
+        r = self.client.post(reverse("recording_job_cancel", args=[rec.pk, running.pk]), HTTP_ACCEPT="application/json")
         self.assertEqual(r.status_code, 200)
-        rec.refresh_from_db()
-        self.assertFalse(rec.processed_audio)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "room", "confirm_room": "on"})
-        self.assertEqual(r.status_code, 302)
-        rec.refresh_from_db()
-        self.assertEqual(rec.processing_preset, "room")
+        running.refresh_from_db()
+        self.assertTrue(running.cancel_requested)
+        ProcessingJob.objects.filter(pk=running.pk).update(updated_at=timezone.now() - timedelta(hours=1))
+        r = self.client.get(reverse("recording_job", args=[rec.pk, running.pk]))
+        self.assertEqual(r.json()["job"]["status"], "failed")
+        self.assertEqual(self.run_job(rec, loudness="-16").status_code, 202)
+
+    def test_cancelled_before_start_produces_nothing(self):
+        rec, _ = self.real(self.alice)
+        job = ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", cancel_requested=True)
+        jobs.run(job.pk)
+        job.refresh_from_db()
+        self.assertEqual((job.status, rec.versions.count()), ("cancelled", 0))
+
+    def test_load_settings_of_a_version(self):
+        rec, _ = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.run_job(rec, mid="3", loudness="off")
+        r = self.client.get(reverse("recording_enhance", args=[rec.pk]), {"from": rec.versions.get().pk})
+        self.assertEqual(r.context["form"].initial["mid"], 3)
+        self.assertEqual(r.context["form"].initial["loudness"], "off")
 
     def test_version_switch_and_public_serves_selected(self):
-        rec, data = self.real(self.alice)
+        rec, data = self.real(self.alice, status="published")
         self.client.force_login(self.alice)
-        self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
-        rec.refresh_from_db()
-        rec.is_public = True
-        rec.save()
-        self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_processed"})
-        rec.refresh_from_db()
-        self.assertTrue(rec.play_processed)
+        self.run_job(rec, loudness="-16")
+        v = rec.versions.get()
+        self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_version", "version": v.pk})
         self.client.logout()
         body = b"".join(self.client.get(reverse("listen_audio", args=[rec.pk])).streaming_content)
-        self.assertEqual(body, Path(rec.processed_audio.path).read_bytes())
+        self.assertEqual(body, Path(v.audio.path).read_bytes())
         self.client.force_login(self.alice)
         self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_original"})
         self.client.logout()
         body = b"".join(self.client.get(reverse("listen_audio", args=[rec.pk])).streaming_content)
         self.assertEqual(body, data)
 
+    def test_export_downloads_original_and_version(self):
+        rec, data = self.real(self.alice)
+        self.client.force_login(self.alice)
+        self.run_job(rec, loudness="-16")
+        v = rec.versions.get()
+        r = self.client.get(reverse("recording_download", args=[rec.pk]))
+        self.assertEqual(r["Content-Disposition"], 'attachment; filename="surah-001_1-7_original.mp3"')
+        self.assertEqual(b"".join(r.streaming_content), data)
+        r = self.client.get(reverse("version_download", args=[rec.pk, v.pk]))
+        self.assertIn(f"_v{v.pk}.mp3", r["Content-Disposition"])
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(reverse("recording_download", args=[rec.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("version_download", args=[rec.pk, v.pk])).status_code, 404)
+
     def test_cannot_touch_others_recording(self):
         rec, _ = self.real(self.bob)
+        job = ProcessingJob.objects.create(owner=self.bob, recording=rec, kind="save")
         self.client.force_login(self.alice)
-        self.assertEqual(self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"}).status_code, 404)
+        self.assertEqual(self.run_job(rec).status_code, 404)
+        self.assertEqual(self.client.get(reverse("recording_job", args=[rec.pk, job.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("recording_job_cancel", args=[rec.pk, job.pk])).status_code, 404)
         self.assertEqual(self.client.post(reverse("recording_version", args=[rec.pk]), {"action": "use_original"}).status_code, 404)
 
-    def test_delete_removes_both_files(self):
+    def test_delete_removes_every_file(self):
         rec, _ = self.real(self.alice)
         self.client.force_login(self.alice)
-        self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "clean"})
+        self.run_job(rec, loudness="-16")
+        self.run_job(rec, "preview")
         rec.refresh_from_db()
-        a, b = Path(rec.audio.path), Path(rec.processed_audio.path)
+        files = [Path(rec.audio.path), Path(rec.versions.get().audio.path), Path(ProcessingJob.objects.get().output.path)]
         self.client.post(reverse("recording_delete", args=[rec.pk]))
-        self.assertFalse(a.exists() or b.exists())
-
-    def test_room_filter_delays_are_short(self):
-        # delays under 80 ms keep the effect a room tone, not a repeated syllable
-        import re
-        delays = re.search(r"aecho=[\d.]+:[\d.]+:([\d|]+):", audiofx.PRESETS["room"]).group(1).split("|")
-        self.assertTrue(all(int(d) < 80 for d in delays))
-
-
-def probe_duration(data):
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-"],
-                         input=data, capture_output=True, check=True)
-    return float(out.stdout)
+        self.assertFalse(any(f.exists() for f in files))
 
 
 @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
-class TrimTests(TestCase):
-    def setUp(self):
-        import io
-        self.data = make_real_mp3(6)
-        self.io = io
+class BackgroundJobTests(TransactionTestCase):
+    """The real threaded path (the other tests run jobs inline)."""
 
-    def run_fx(self, preset="none", **kw):
-        return audiofx.process(self.io.BytesIO(self.data), preset, **kw)
+    def test_job_runs_in_the_background(self):
+        user = User.objects.create_user("carol", password="correct-horse-battery")
+        data = make_real_mp3(3)
+        rec = Recording.objects.create(owner=user, surah=1, audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data))
+        job = jobs.start(rec, user, "save", {"loudness": "-16"})
+        for _ in range(200):
+            job.refresh_from_db()
+            if not job.active:
+                break
+            time.sleep(0.1)
+        self.assertEqual((job.status, job.progress, rec.versions.count()), ("done", 100, 1))
+        rec.delete()
 
-    def test_trim_keeps_selected_part(self):
-        out = self.run_fx(trim_start=1, trim_end=4)
-        self.assertAlmostEqual(probe_duration(out), 3.0, delta=0.2)
-
-    def test_fades_and_preset_do_not_change_length(self):
-        out = self.run_fx("clean", trim_start=0.5, trim_end=3.5, fade_in=0.5, fade_out=0.5)
-        self.assertAlmostEqual(probe_duration(out), 3.0, delta=0.25)
-
-    def test_rejects_bad_parameters(self):
-        for kw in ({"trim_start": 4, "trim_end": 2}, {"trim_start": 99}, {"fade_in": 4, "fade_out": 4, "trim_end": 3}):
-            with self.assertRaises(audiofx.AudioFxError):
-                self.run_fx(**kw)
-
-    def test_none_preset_without_edits_still_works(self):
-        self.assertAlmostEqual(probe_duration(self.run_fx()), 6.0, delta=0.2)
-
-
-@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
-class EditorViewTests(BaseCase):
-    def test_trim_via_form(self):
-        data = make_real_mp3(6)
-        rec = Recording.objects.create(owner=self.alice, surah=1, start_ayah=1, end_ayah=7,
-                                       audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data))
-        self.client.force_login(self.alice)
-        r = self.client.post(reverse("recording_enhance", args=[rec.pk]),
-                             {"preset": "none", "trim_start": "1", "trim_end": "3.5", "fade_in": "0.3"})
-        self.assertEqual(r.status_code, 302)
-        rec.refresh_from_db()
-        self.assertAlmostEqual(probe_duration(Path(rec.processed_audio.path).read_bytes()), 2.5, delta=0.25)
-        bad = self.client.post(reverse("recording_enhance", args=[rec.pk]), {"preset": "none", "trim_start": "5", "trim_end": "2"})
-        self.assertEqual(bad.status_code, 200)
 
 from datetime import date
 
 from . import hadith
-from .models import HadithExplanation
+from .models import Hadith, Narrator
 
 
-class HadithTests(TestCase):
-    def test_collections(self):
-        self.assertEqual(len(hadith.collection("nabawi")["items"]), 42)
-        self.assertEqual(len(hadith.collection("qudsi")["items"]), 40)
-        h = hadith.get("nabawi", 1)
-        self.assertIn("إنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ", h["text"])  # text is copied unchanged
-        self.assertEqual((h["kind_ar"], h["n"], h["total"]), ("حديث نبوي", 1, 42))
+class HadithDatabaseTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.staff = User.objects.create_user("staff", password="correct-horse-battery", is_staff=True)
+        self.narr = Narrator.objects.create(name="أبو هريرة", bio="تعريف تجريبي", bio_source="مصدر تجريبي")
 
-    def test_daily_pick_is_stable_alternates_and_covers_all(self):
-        d = date(2026, 12, 27)
-        self.assertEqual(hadith.of_the_day(d), hadith.of_the_day(d))
-        self.assertNotEqual(hadith.of_the_day(d)["kind"], hadith.of_the_day(date(2026, 12, 28))["kind"])
-        seen = {(x["kind"], x["n"]) for i in range(200) for x in [hadith.of_the_day(date.fromordinal(739000 + i))]}
-        self.assertEqual(len(seen), 82)
+    def mk(self, kind="nabawi", matn="نص تجريبي", published=True, **kw):
+        return Hadith.objects.create(kind=kind, matn=matn, is_published=published, **kw)
 
-    def test_pages_are_public_and_numbered(self):
-        for url in (reverse("hadith_today"), reverse("hadith_list", args=["qudsi"]),
-                    reverse("hadith_detail", args=["nabawi", 12])):
-            self.assertEqual(self.client.get(url).status_code, 200, url)
-        body = self.client.get(reverse("hadith_detail", args=["qudsi", 5])).content.decode()
-        self.assertIn("حديث قدسي", body)
-        self.assertIn("حديث رقم", body)
+    def test_numbers_are_assigned_per_kind_and_unique(self):
+        a, b, q = self.mk(), self.mk(), self.mk("qudsi")
+        self.assertEqual((a.number, b.number, q.number), (1, 2, 1))
+        from django.db import IntegrityError, transaction
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Hadith.objects.create(kind="nabawi", number=1, matn="x")
 
-    def test_no_raw_markup_in_page(self):
-        for n in range(1, 41):
-            body = self.client.get(reverse("hadith_detail", args=["qudsi", n])).content.decode()
-            self.assertNotIn("&lt;br", body)
-            self.assertNotIn("<br>", body.split("<blockquote")[1].split("</blockquote>")[0])
+    def test_drafts_are_hidden_from_public(self):
+        d = self.mk(published=False, matn="مسودة سرية")
+        self.assertEqual(self.client.get(reverse("hadith_detail", args=["nabawi", d.number])).status_code, 404)
+        self.assertNotContains(self.client.get(reverse("hadith_list", args=["nabawi"])), "مسودة سرية")
+        self.assertContains(self.client.get(reverse("hadith_today")), "لا توجد أحاديث منشورة")
 
-    def test_bad_numbers_404(self):
-        for url in (reverse("hadith_detail", args=["qudsi", 41]), reverse("hadith_detail", args=["nabawi", 0]),
-                    reverse("hadith_detail", args=["other", 1]), reverse("hadith_list", args=["other"])):
-            self.assertEqual(self.client.get(url).status_code, 404, url)
+    def test_detail_shows_every_field(self):
+        h = self.mk(matn="المتن هنا", isnad="الإسناد هنا", narrator=self.narr, takhrij="رواه فلان",
+                    sharh="الشرح هنا", sharh_source="كتاب الشرح")
+        body = self.client.get(reverse("hadith_detail", args=["nabawi", h.number])).content.decode()
+        for needle in ("المتن هنا", "الإسناد هنا", "أبو هريرة", "رواه فلان", "الشرح هنا", "كتاب الشرح", "حديث نبوي"):
+            self.assertIn(needle, body)
 
-    def test_explanation_shown_with_source_else_placeholder(self):
-        url = reverse("hadith_detail", args=["nabawi", 2])
-        self.assertContains(self.client.get(url), "لم يُضف شرح")
-        HadithExplanation.objects.create(kind="nabawi", number=2, text="شرح تجريبي", source="كتاب كذا")
-        r = self.client.get(url)
-        self.assertContains(r, "شرح تجريبي")
-        self.assertContains(r, "كتاب كذا")
+    def test_text_is_escaped(self):
+        h = self.mk(matn="<script>alert(1)</script>")
+        body = self.client.get(reverse("hadith_detail", args=["nabawi", h.number])).content.decode()
+        self.assertNotIn("<script>alert(1)</script>", body)
+
+    def test_daily_pick_alternates_and_falls_back(self):
+        d1, d2 = date(2026, 12, 27), date(2026, 12, 28)
+        self.assertIsNone(hadith.of_the_day(d1))
+        n = self.mk()
+        self.assertEqual(hadith.of_the_day(d1), n)  # only one kind exists
+        q = self.mk("qudsi")
+        self.assertEqual({hadith.of_the_day(d1).kind, hadith.of_the_day(d2).kind}, {"nabawi", "qudsi"})
+        self.assertEqual(hadith.of_the_day(d1), hadith.of_the_day(d1))
+
+    def test_narrator_pages_only_with_published_hadith(self):
+        self.mk(published=False, narrator=self.narr)
+        self.assertEqual(self.client.get(reverse("narrator_detail", args=[self.narr.pk])).status_code, 404)
+        self.mk(narrator=self.narr)
+        r = self.client.get(reverse("narrator_detail", args=[self.narr.pk]))
+        self.assertContains(r, "تعريف تجريبي")
+        self.assertContains(r, "مصدر تجريبي")
+
+    def test_studio_requires_staff(self):
+        for url in (reverse("studio_hadith_list"), reverse("studio_hadith_new"), reverse("studio_narrator_new")):
+            self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(self.alice)  # logged in but not staff
+        for url in (reverse("studio_hadith_list"), reverse("studio_hadith_new"), reverse("studio_narrator_new")):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 302)
+            self.assertIn("/login/", r["Location"])
+        r = self.client.post(reverse("studio_hadith_new"), {"kind": "nabawi", "matn": "x"})
+        self.assertEqual(Hadith.objects.count(), 0)
+
+    def test_staff_can_write_and_publish(self):
+        self.client.force_login(self.staff)
+        r = self.client.post(reverse("studio_narrator_new"), {"name": "عائشة", "bio": "تعريف"})
+        self.assertEqual(r.status_code, 302)
+        nar = Narrator.objects.get(name="عائشة")
+        r = self.client.post(reverse("studio_hadith_new"), {
+            "kind": "qudsi", "matn": "متن", "isnad": "إسناد", "narrator": nar.pk, "takhrij": "رواه مسلم",
+            "sharh": "شرح", "sharh_source": "بيدي", "is_published": "on"})
+        self.assertEqual(r.status_code, 302)
+        h = Hadith.objects.get()
+        self.assertEqual((h.kind, h.number, h.narrator, h.is_published), ("qudsi", 1, nar, True))
+        r = self.client.post(reverse("studio_hadith_edit", args=[h.pk]), {"kind": "qudsi", "number": 1, "matn": "متن معدل"})
+        self.assertEqual(r.status_code, 302)
+        h.refresh_from_db()
+        self.assertEqual((h.matn, h.is_published), ("متن معدل", False))  # unchecked box unpublishes
+        self.client.post(reverse("studio_hadith_delete", args=[h.pk]))
+        self.assertEqual(Hadith.objects.count(), 0)
+        self.client.post(reverse("studio_narrator_delete", args=[nar.pk]))
+        self.assertEqual(Narrator.objects.filter(name="عائشة").count(), 0)
+
+    def test_deleting_narrator_keeps_hadith(self):
+        h = self.mk(narrator=self.narr)
+        self.narr.delete()
+        h.refresh_from_db()
+        self.assertIsNone(h.narrator)
+
+
+from datetime import timedelta
+
+from django.utils import timezone
+
+from . import services
+from .models import AudioVersion, Goal, RecordingEvent
+
+
+class CompletionRuleTests(BaseCase):
+    def test_only_reviewed_or_published_with_range_count(self):
+        self.make(self.alice, 1, 1, 7, status="draft")
+        self.assertEqual(Coverage(self.alice).overall().done, 0)
+        self.make(self.alice, 1, 1, 3, status="reviewed")
+        self.assertEqual(Coverage(self.alice).surah(1).done, 3)
+        self.make(self.alice, 2, 1, 5, status="published")
+        self.assertEqual(Coverage(self.alice).overall().done, 8)
+        Recording.objects.create(owner=self.alice, surah=3, status="published", audio=SimpleUploadedFile("x.mp3", MP3))
+        self.assertEqual(Coverage(self.alice).surah(3).done, 0)  # no explicit range -> never counted
+
+    def test_surah_is_complete_only_when_every_ayah_is_counted(self):
+        self.make(self.alice, 1, 1, 6)
+        self.assertFalse(Coverage(self.alice).surah(1).complete)
+        self.make(self.alice, 1, 7, 7)
+        self.assertTrue(Coverage(self.alice).surah(1).complete)
+
+    def test_no_automatic_completion_on_upload(self):
+        self.client.force_login(self.alice)
+        self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1,
+                                             "start_ayah": 1, "end_ayah": 7})
+        self.assertEqual(Coverage(self.alice).overall().done, 0)  # a new upload is a draft
+        rec = Recording.objects.get()
+        self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "reviewed"})
+        self.assertEqual(Coverage(self.alice).overall().done, 7)
+
+    def test_range_must_be_given_in_full_or_not_at_all(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1, "start_ayah": 3})
+        self.assertEqual(r.status_code, 200)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 1})
+        self.assertEqual(r.status_code, 302)
+        self.assertFalse(Recording.objects.get().has_range)
+
+    def test_dashboard_states_the_rule(self):
+        self.client.force_login(self.alice)
+        self.assertContains(self.client.get(reverse("dashboard")), "قاعدة الاحتساب")
+
+
+class StatusAndHistoryTests(BaseCase):
+    def test_status_change_is_owner_only_and_logged(self):
+        rec = self.make(self.alice, status="draft")
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "published"}).status_code, 404)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "bogus"}).status_code, 404)
+        self.client.post(reverse("recording_status", args=[rec.pk]), {"status": "published"})
+        rec.refresh_from_db()
+        self.assertEqual(rec.status, "published")
+        self.assertEqual(RecordingEvent.objects.get(kind="status").owner, self.alice)
+
+    def test_history_survives_deletion_and_is_private(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", MP3), "surah": 2, "start_ayah": 1, "end_ayah": 5})
+        rec = Recording.objects.get()
+        self.client.post(reverse("recording_delete", args=[rec.pk]))
+        kinds = list(RecordingEvent.objects.values_list("kind", flat=True))
+        self.assertEqual(set(kinds), {"uploaded", "deleted"})
+        self.assertContains(self.client.get(reverse("history")), "البَقَرَة")
+        self.client.force_login(self.bob)
+        self.assertNotContains(self.client.get(reverse("history")), "البَقَرَة")
+
+    def test_upload_records_format_and_duration(self):
+        self.client.force_login(self.alice)
+        data = make_real_mp3(3) if audiofx.available() else MP3
+        self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", data), "surah": 1})
+        rec = Recording.objects.get()
+        self.assertEqual(rec.audio_format, "mp3")
+        if audiofx.available():
+            self.assertAlmostEqual(rec.duration_seconds, 3.0, delta=0.3)
+
+
+class DisplayTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.alice)
+
+    def test_status_next_cannot_leave_the_site(self):
+        rec = self.make(self.alice, status="draft")
+        url = reverse("recording_status", args=[rec.pk])
+        r = self.client.post(url, {"status": "reviewed", "next": "//evil.example/x"})
+        self.assertEqual(r["Location"], reverse("library"))
+        r = self.client.post(url, {"status": "draft", "next": "/library/?page=2"})
+        self.assertEqual(r["Location"], "/library/?page=2")
+
+    def test_recording_date_and_surah_goal_name_are_readable(self):
+        self.make(self.alice, recorded_on=timezone.localdate().replace(day=1))
+        self.assertContains(self.client.get(reverse("library")), timezone.localdate().replace(day=1).isoformat())
+        Goal.objects.create(owner=self.alice, title="g", kind="surah", surah=18, start_date=timezone.localdate())
+        self.assertContains(self.client.get(reverse("goals")), quran.get_surah(18).name_ar)
+
+    def test_small_progress_is_not_shown_as_zero(self):
+        self.make(self.alice, 1, 1, 3)
+        self.assertContains(self.client.get(reverse("dashboard")), "&lt;1<span")
+
+
+class LibraryTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.alice)
+
+    def titles(self, **params):
+        r = self.client.get(reverse("library"), params)
+        self.assertEqual(r.status_code, 200)
+        return [x.title for x in r.context["page"]]
+
+    def test_empty_states(self):
+        self.assertContains(self.client.get(reverse("library")), "مكتبتك فارغة")
+        self.make(self.alice, title="أ")
+        self.assertContains(self.client.get(reverse("library"), {"q": "zzz"}), "لا توجد نتائج مطابقة")
+
+    def test_search_by_title_notes_and_surah_name(self):
+        self.make(self.alice, 18, 1, 10, title="مراجعة الصباح")
+        self.make(self.alice, 2, 1, 5, title="ثانية", notes="ملاحظة خاصة")
+        self.assertEqual(self.titles(q="الصباح"), ["مراجعة الصباح"])
+        self.assertEqual(self.titles(q="ملاحظة"), ["ثانية"])
+        self.assertEqual(self.titles(q="الكهف"), ["مراجعة الصباح"])  # surah name, ignoring diacritics
+        self.assertEqual(self.titles(q="بقره"), ["ثانية"])  # taa marbuta / spelling variants
+
+    def test_filters(self):
+        a = self.make(self.alice, 1, 1, 7, title="a", status="draft")
+        b = self.make(self.alice, 2, 1, 5, title="b", status="published")
+        c = Recording.objects.create(owner=self.alice, surah=3, title="c", status="reviewed", audio=SimpleUploadedFile("x.mp3", MP3))
+        AudioVersion.objects.create(recording=b, audio=SimpleUploadedFile("v.mp3", MP3), preset="clean")
+        self.assertEqual(self.titles(status="draft"), ["a"])
+        self.assertEqual(self.titles(surah="2"), ["b"])
+        self.assertEqual(self.titles(versions="with"), ["b"])
+        self.assertEqual(sorted(self.titles(versions="without")), ["a", "c"])
+        self.assertEqual(self.titles(range="without"), ["c"])
+        today = timezone.localdate().isoformat()
+        self.assertEqual(len(self.titles(date_from=today, date_to=today)), 3)
+        self.assertEqual(self.titles(date_from=(timezone.localdate() + timedelta(days=1)).isoformat()), [])
+        self.assertEqual(self.titles(sort="surah"), ["a", "b", "c"])
+
+    def test_pagination_keeps_filters(self):
+        for i in range(30):
+            self.make(self.alice, 1, 1, 2, title=f"t{i}", status="draft")
+        r = self.client.get(reverse("library"), {"status": "draft", "page": 2})
+        self.assertEqual(r.context["page"].number, 2)
+        self.assertEqual(len(r.context["page"]), 12)
+        self.assertContains(r, "?status=draft&page=3")
+        self.assertEqual(self.client.get(reverse("library"), {"page": 99}).status_code, 200)  # clamps to last page
+
+    def test_only_own_recordings(self):
+        self.make(self.bob, title="سر بوب")
+        self.assertEqual(self.titles(), [])
+
+    def test_bad_filter_values_do_not_break_the_page(self):
+        self.make(self.alice, title="x")
+        for params in ({"surah": "abc"}, {"status": "zzz"}, {"date_from": "not-a-date"}, {"sort": "??"}):
+            self.assertEqual(self.client.get(reverse("library"), params).status_code, 200)
+
+
+class GoalTests(BaseCase):
+    def test_recordings_goal_counts_only_counted_recordings_in_window(self):
+        today = timezone.localdate()
+        g = Goal.objects.create(owner=self.alice, title="g", kind="recordings", target=2, start_date=today - timedelta(days=7))
+        self.make(self.alice, status="draft")
+        self.make(self.alice, 1, 1, 2)
+        p = services.goal_progress(g, self.alice)
+        self.assertEqual((p["done"], p["achieved"]), (1, False))
+        self.make(self.alice, 2, 1, 2, recorded_on=today - timedelta(days=30))  # before the window
+        self.assertEqual(services.goal_progress(g, self.alice)["done"], 1)
+        self.make(self.alice, 2, 3, 4)
+        self.assertTrue(services.goal_progress(g, self.alice)["achieved"])
+
+    def test_ayahs_goal_counts_distinct_ayahs(self):
+        g = Goal.objects.create(owner=self.alice, title="g", kind="ayahs", target=5, start_date=timezone.localdate())
+        self.make(self.alice, 2, 1, 3)
+        self.make(self.alice, 2, 2, 4)  # overlap: ayahs 1-4 are 4 distinct ones
+        self.assertEqual(services.goal_progress(g, self.alice)["done"], 4)
+        self.make(self.alice, 3, 1, 1)
+        self.assertTrue(services.goal_progress(g, self.alice)["achieved"])
+
+    def test_surah_goal_needs_every_ayah(self):
+        g = Goal.objects.create(owner=self.alice, title="الفاتحة", kind="surah", surah=1, start_date=timezone.localdate())
+        self.make(self.alice, 1, 1, 6)
+        self.assertFalse(services.goal_progress(g, self.alice)["achieved"])
+        self.make(self.alice, 1, 7, 7)
+        self.assertTrue(services.goal_progress(g, self.alice)["achieved"])
+
+    def test_expired_only_when_not_achieved(self):
+        past = timezone.localdate() - timedelta(days=3)
+        g = Goal.objects.create(owner=self.alice, title="g", kind="recordings", target=1, start_date=past - timedelta(days=5), deadline=past)
+        self.assertTrue(services.goal_progress(g, self.alice)["expired"])
+        self.make(self.alice, recorded_on=past - timedelta(days=1))
+        p = services.goal_progress(g, self.alice)
+        self.assertTrue(p["achieved"] and not p["expired"])
+
+    def test_goal_pages_and_ownership(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("goal_new"), {"title": "ختمة رمضان", "kind": "recordings", "target": 3,
+                                                   "start_date": timezone.localdate().isoformat()})
+        self.assertEqual(r.status_code, 302)
+        g = Goal.objects.get()
+        self.assertContains(self.client.get(reverse("goals")), "ختمة رمضان")
+        bad = self.client.post(reverse("goal_new"), {"title": "x", "kind": "surah", "start_date": timezone.localdate().isoformat()})
+        self.assertEqual(bad.status_code, 200)  # surah goal needs a surah
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(reverse("goal_edit", args=[g.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("goal_delete", args=[g.pk])).status_code, 404)
+        self.assertNotContains(self.client.get(reverse("goals")), "ختمة رمضان")
+
+
+class SearchHelperTests(TestCase):
+    def test_normalization(self):
+        self.assertEqual(quran.search_surahs("الفاتحه"), [1])
+        self.assertEqual(quran.search_surahs("2"), [2])
+        self.assertIn(36, quran.search_surahs("يس"))
+        self.assertEqual(quran.search_surahs(""), [])

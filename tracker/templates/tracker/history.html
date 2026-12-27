@@ -1,0 +1,20 @@
+{% extends "tracker/base.html" %}
+{% block title %}السجل{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-bold">سجل التسجيلات</h1>
+<ul class="mt-4 space-y-2">
+  {% for e in page %}
+  <li class="card flex flex-wrap items-baseline justify-between gap-2">
+    <span><span class="font-bold">{{ e.get_kind_display }}</span> · {% if e.recording_id %}<a class="text-teal" href="{% url 'library' %}#rec-{{ e.recording_id }}">{{ e.label }}</a>{% else %}{{ e.label }}{% endif %}{% if e.detail %} <span class="text-navy/60">({{ e.detail }})</span>{% endif %}</span>
+    <span class="num text-sm text-navy/60">{{ e.created_at|date:"Y-m-d H:i" }}</span>
+  </li>
+  {% empty %}<li class="card text-center text-navy/70">لا توجد أحداث بعد. سيُسجَّل هنا كل رفع وتعديل وتغيير حالة ونسخة.</li>{% endfor %}
+</ul>
+{% if page.paginator.num_pages > 1 %}
+<nav class="mt-5 flex items-center justify-between" aria-label="الصفحات">
+  {% if page.has_previous %}<a class="btn-quiet" href="?page={{ page.previous_page_number }}">→ السابق</a>{% else %}<span></span>{% endif %}
+  <span class="num">{{ page.number }} / {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="btn-quiet" href="?page={{ page.next_page_number }}">التالي ←</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

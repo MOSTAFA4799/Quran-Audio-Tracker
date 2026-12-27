@@ -2,9 +2,10 @@
 {% block title %}الرئيسية{% endblock %}
 {% block content %}
 <section class="card">
-  <p class="text-navy/70">المسجّل من المصحف</p>
-  <p class="num text-5xl font-bold text-teal">{{ overall.percent }}<span class="text-2xl">%</span></p>
-  <p class="mt-1">{{ overall.done }} آية من {{ overall.total }} · {{ complete_surahs }} سورة مكتملة · {{ total_recordings }} تسجيل</p>
+  <p class="text-navy/70">المحتسَب من المصحف</p>
+  <p class="num text-5xl font-bold text-teal">{% if st.overall.done and not st.overall.percent %}&lt;1{% else %}{{ st.overall.percent }}{% endif %}<span class="text-2xl">%</span></p>
+  <p class="mt-1">{{ st.overall.done }} آية من {{ st.overall.total }} · {{ st.surahs_complete }} سورة مكتملة · {{ st.juz_complete }} جزء مكتمل</p>
+  <p class="mt-2 text-sm text-navy/70">قاعدة الاحتساب: تُحتسب الآية فقط إذا غطّاها تسجيل بآيات محددة حالته «تمت المراجعة» أو «منشور». المسودات والتسجيلات بدون آيات محددة لا تُحتسب{% if st.uncounted %} ({{ st.uncounted }} تسجيل لا يُحتسب الآن){% endif %}.</p>
   <div class="mt-5">
     <h2 class="mb-3 font-bold">رف الأجزاء</h2>
     <ol class="grid grid-cols-5 gap-3 sm:grid-cols-10" dir="rtl">
@@ -20,11 +21,27 @@
   </div>
 </section>
 
-<a href="{% url 'hadith_today' %}" class="card mt-5 flex items-center justify-between hover:border-teal">
-  <span class="font-bold">حديث اليوم</span><span class="text-teal">اقرأ ←</span>
-</a>
+<section class="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="إحصاءات التسجيلات">
+  <a class="card block hover:border-teal" href="{% url 'library' %}?status=draft"><span class="num block text-3xl font-bold">{{ st.by_status.draft }}</span><span class="text-navy/70">مسودة</span></a>
+  <a class="card block hover:border-teal" href="{% url 'library' %}?status=reviewed"><span class="num block text-3xl font-bold text-blue">{{ st.by_status.reviewed }}</span><span class="text-navy/70">تمت المراجعة</span></a>
+  <a class="card block hover:border-teal" href="{% url 'library' %}?status=published"><span class="num block text-3xl font-bold text-teal">{{ st.by_status.published }}</span><span class="text-navy/70">منشور</span></a>
+  <div class="card"><span class="num block text-3xl font-bold">{% if st.has_duration %}{{ st.hours }}{% else %}—{% endif %}</span><span class="text-navy/70">ساعة تسجيل{% if not st.has_duration %} (تُحسب مع ffmpeg){% endif %}</span></div>
+</section>
 
 <div class="mt-5 grid gap-5 md:grid-cols-2">
+  <section class="card">
+    <div class="mb-3 flex items-center justify-between"><h2 class="font-bold">أهدافي</h2><a class="text-teal" href="{% url 'goals' %}">كل الأهداف</a></div>
+    {% for it in goals %}
+      <div class="mb-3">
+        <div class="flex justify-between"><span class="font-bold">{{ it.g.title }}</span>
+          <span class="num text-sm">{{ it.done }}/{{ it.target }}{% if it.achieved %} ✓{% endif %}</span></div>
+        <div class="bar mt-1 pct-{{ it.percent }}"><i></i></div>
+      </div>
+    {% empty %}
+      <p class="text-navy/70">لم تحدد أهدافاً بعد.</p>
+    {% endfor %}
+    <a class="btn-quiet mt-2" href="{% url 'goal_new' %}">هدف جديد</a>
+  </section>
   <section class="card">
     <h2 class="mb-3 font-bold">سور قيد التسجيل</h2>
     {% for r in started %}
@@ -33,21 +50,26 @@
         <div class="bar mt-1 pct-{{ r.p.percent }}"><i></i></div>
       </a>
     {% empty %}
-      <p class="text-navy/70">لا توجد سور قيد التسجيل بعد. ابدأ بتسجيل جديد.</p>
+      <p class="text-navy/70">لا توجد سور محتسبة بعد. غيّر حالة تسجيل إلى «تمت المراجعة» ليُحتسب.</p>
     {% endfor %}
     <a class="btn-quiet mt-2" href="{% url 'surah_list' %}">كل السور</a>
   </section>
-  <section class="card">
-    <h2 class="mb-3 font-bold">آخر التسجيلات</h2>
-    {% for r in recent %}
-      <a href="{% url 'surah_detail' r.surah %}" class="mb-2 flex justify-between rounded-lg px-2 py-2 hover:bg-tint">
-        <span>{{ r.surah_obj.name_ar }} <span class="num text-sm">{{ r.start_ayah }}–{{ r.end_ayah }}</span></span>
-        <span class="num text-sm text-navy/60">{{ r.created_at|date:"Y-m-d" }}</span>
-      </a>
-    {% empty %}
-      <p class="text-navy/70">لا توجد تسجيلات.</p>
-    {% endfor %}
-    <a class="btn mt-2" href="{% url 'upload' %}">تسجيل جديد</a>
-  </section>
 </div>
+
+<section class="card mt-5">
+  <div class="mb-3 flex items-center justify-between"><h2 class="font-bold">آخر الأحداث</h2><a class="text-teal" href="{% url 'history' %}">السجل الكامل</a></div>
+  {% for e in events %}
+    <p class="flex justify-between gap-3 border-b border-navy/5 py-2 last:border-0"><span>{{ e.get_kind_display }} · {{ e.label }}{% if e.detail %} <span class="text-navy/60">({{ e.detail }})</span>{% endif %}</span><span class="num shrink-0 text-sm text-navy/60">{{ e.created_at|date:"m-d H:i" }}</span></p>
+  {% empty %}
+    <p class="text-navy/70">لا توجد أحداث بعد. ابدأ برفع أول تسجيل.</p>
+  {% endfor %}
+  <div class="mt-3 flex flex-wrap gap-2"><a class="btn" href="{% url 'upload' %}">تسجيل جديد</a><a class="btn-quiet" href="{% url 'library' %}">المكتبة</a></div>
+</section>
+
+<a href="{% url 'hadith_today' %}" class="card mt-5 flex items-center justify-between hover:border-teal">
+  <span class="font-bold">حديث اليوم</span><span class="text-teal">اقرأ ←</span>
+</a>
+{% if user.is_staff %}<a href="{% url 'studio_hadith_list' %}" class="card mt-3 flex items-center justify-between hover:border-teal">
+  <span class="font-bold">كتابة الأحاديث والرواة</span><span class="text-teal">افتح ←</span>
+</a>{% endif %}
 {% endblock %}
