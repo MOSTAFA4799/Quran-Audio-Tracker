@@ -12,6 +12,7 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import signing
+from django.core.management import call_command
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, TransactionTestCase, override_settings
@@ -1164,3 +1165,23 @@ class HardeningTests(BaseCase):
         body = self.client.get(reverse("library")).content.decode()
         self.assertIn('id="side"', body)
         self.assertEqual(body.count('aria-current="page"'), 1)
+
+
+class NarratorImportTests(TestCase):
+    def test_loads_ten_drafts_and_keeps_what_the_owner_wrote(self):
+        Narrator.objects.create(name="عمر بن الخطاب", bio="own words")
+        call_command("load_narrators", stdout=io.StringIO())
+        call_command("load_narrators", stdout=io.StringIO())
+        self.assertEqual(Narrator.objects.count(), 10)
+        self.assertEqual(Narrator.objects.get(name="عمر بن الخطاب").bio, "own words")
+        self.assertFalse(Narrator.objects.filter(is_published=True).exists())
+        self.assertFalse(Narrator.objects.filter(died="").exists())
+        self.assertFalse(Narrator.objects.filter(sources="").exists())
+
+    def test_public_only_when_published(self):
+        call_command("load_narrators", stdout=io.StringIO())
+        n = Narrator.objects.get(name="أبو هريرة")
+        url = reverse("narrator_detail", args=[n.pk])
+        self.assertEqual(self.client.get(url).status_code, 404)
+        Narrator.objects.filter(pk=n.pk).update(is_published=True)
+        self.assertContains(self.client.get(url), "5374")

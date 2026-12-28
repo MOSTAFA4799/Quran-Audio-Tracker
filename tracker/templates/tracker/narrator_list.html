@@ -3,7 +3,7 @@
 {% block content %}
 <h1 class="text-3xl font-bold">الرواة</h1>
 <ul class="mt-5 grid gap-3 sm:grid-cols-2">
-  {% for n in rows %}<li><a class="card block hover:border-teal" href="{% url 'narrator_detail' n.pk %}"><span class="font-bold">{{ n.name }}</span>{% if n.lifespan %}<span class="block text-sm text-navy/70">{{ n.lifespan }}</span>{% endif %}</a></li>
+  {% for n in rows %}<li><a class="card block hover:border-teal" href="{% url 'narrator_detail' n.pk %}"><span class="font-bold">{{ n.name }}</span>{% if n.hadith_count is not None %}<span class="block text-sm text-navy/70">روى <span class="num">{{ n.hadith_count }}</span> حديثاً</span>{% elif n.lifespan %}<span class="block text-sm text-navy/70">{{ n.lifespan }}</span>{% endif %}</a></li>
   {% empty %}<li class="text-navy/70">لا يوجد رواة بعد.</li>{% endfor %}
 </ul>
 {% endblock %}

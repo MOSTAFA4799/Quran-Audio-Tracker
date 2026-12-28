@@ -153,8 +153,10 @@ class ProcessForm(forms.Form):
 class NarratorForm(forms.ModelForm):
     class Meta:
         model = Narrator
-        fields = ["name", "full_name", "lifespan", "bio", "bio_source"]
-        widgets = {"bio": forms.Textarea(attrs={"rows": 8})}
+        fields = ["name", "full_name", "born", "died", "lifespan", "bio", "bio_source", "battles", "battles_note",
+                  "hadith_count", "hadith_count_note", "sources", "is_published"]
+        widgets = {"bio": forms.Textarea(attrs={"rows": 8}), "sources": forms.Textarea(attrs={"rows": 5}),
+                   **{n: forms.Textarea(attrs={"rows": 3}) for n in ("battles", "battles_note", "hadith_count_note")}}
 
 
 class HadithForm(forms.ModelForm):
