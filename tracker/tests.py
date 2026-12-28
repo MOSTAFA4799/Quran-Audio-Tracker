@@ -9,6 +9,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.cache import cache
@@ -24,7 +25,17 @@ from .views import AUDIO_SALT
 
 User = get_user_model()
 TMP = tempfile.mkdtemp()
-MP3 = b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 300
+
+
+def _sample_mp3():
+    """A short real MP3, so uploads pass the ffprobe check; header-only bytes where ffmpeg is missing."""
+    if not shutil.which("ffmpeg"):
+        return b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 300
+    return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=1",
+                           "-c:a", "libmp3lame", "-f", "mp3", "-"], capture_output=True, check=True).stdout
+
+
+MP3 = _sample_mp3()
 
 
 def tearDownModule():
@@ -126,7 +137,7 @@ class AudioStreamTests(BaseCase):
         r = self.client.get(self.url(rec, self.alice), HTTP_RANGE="bytes=0-9")
         self.assertEqual(r.status_code, 206)
         self.assertEqual(r["Content-Range"], f"bytes 0-9/{len(MP3)}")
-        self.assertEqual(r.content, MP3[:10])
+        self.assertEqual(b"".join(r.streaming_content), MP3[:10])
         r = self.client.get(self.url(rec, self.alice), HTTP_RANGE="bytes=99999-")
         self.assertEqual(r.status_code, 416)
 
@@ -402,7 +413,8 @@ class StudioViewTests(BaseCase):
         self.assertEqual(rec.versions.count(), 1)
 
     def test_failure_is_recorded(self):
-        rec = self.make(self.alice)  # not real audio
+        rec = self.make(self.alice)
+        Path(rec.audio.path).write_bytes(b"ID3 damaged, not real audio" * 20)
         self.client.force_login(self.alice)
         job = self.run_job(rec, loudness="-16").json()["job"]
         self.assertEqual(job["status"], "failed")
@@ -817,3 +829,338 @@ class SearchHelperTests(TestCase):
         self.assertEqual(quran.search_surahs("2"), [2])
         self.assertIn(36, quran.search_surahs("يس"))
         self.assertEqual(quran.search_surahs(""), [])
+
+
+# --- video creator -----------------------------------------------------------
+import json
+
+from PIL import Image
+
+from .models import Background, VideoProject
+from .video import backgrounds as video_backgrounds
+from .video import render as video_render
+from .video import text as video_text
+from .video import timing as video_timing
+
+
+def picture(width=1600, height=900, fmt="JPEG", exif=False):
+    out, extra = io.BytesIO(), {}
+    if exif:
+        data = Image.Exif()
+        data[0x010F] = "SecretCamera"
+        extra["exif"] = data.tobytes()
+    Image.new("RGB", (width, height), "#336699").save(out, fmt, **extra)
+    return out.getvalue()
+
+
+class VideoEngineTests(TestCase):
+    def test_every_ayah_wraps_back_to_the_exact_dataset_text(self):
+        # Compares with the dataset itself, so a failure names the ayah key and prints no text.
+        font, bad = video_text.quran_font(), []
+        for surah in quran.surahs():
+            for ayah in range(1, surah.count + 1):
+                source = video_text.ayah_text(surah.number, ayah)
+                lines = video_text.wrap(font, source, 92, 1600)
+                if " ".join(lines) != source:
+                    bad.append(f"{surah.number}:{ayah}")
+        self.assertEqual(bad, [])
+
+    def test_long_ayah_is_split_into_cards_without_losing_words(self):
+        style = video_render.Style(orientation="portrait")
+        (segment,) = video_render.build_segments(2, 282, 282, False, style)
+        self.assertGreater(len(segment.cards), 1)
+        self.assertTrue(all(len(card) <= style.max_lines for card in segment.cards))
+        joined = " ".join(line for card in segment.cards for line in card)
+        self.assertTrue(joined == video_text.ayah_text(2, 282))
+
+    def test_approximate_timing_is_valid_and_bad_timing_is_rejected(self):
+        starts = video_timing.approximate(60, [10, 30, 20])
+        self.assertIsNone(video_timing.problem(starts, 3, 60))
+        for bad in ([], [0, 10], [0, 20, 10], [0, 10, 61], [-1, 10, 20], [0, 0, 5], [0, float("nan"), 5]):
+            self.assertIsNotNone(video_timing.problem(bad, 3, 60), bad)
+
+    def test_schedule_covers_the_whole_audio_in_order(self):
+        plan = video_timing.schedule([1.0, 4.0], 10, [[1], [1, 1]])
+        self.assertEqual((plan[0][0], plan[-1][1]), (0, 10))
+        for before, after in zip(plan, plan[1:]):
+            self.assertAlmostEqual(before[1], after[0])
+
+    def test_every_theme_draws_at_both_sizes(self):
+        self.assertEqual(set(video_render.THEMES), set(video_backgrounds.DRAWERS))
+        for name in video_render.THEMES:
+            for size in video_render.SIZES.values():
+                self.assertEqual(video_backgrounds.draw(name, size).size, size)
+
+
+@override_settings(AUDIO_JOBS_INLINE=True)
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class VideoCase(BaseCase):
+    def setUp(self):
+        super().setUp()
+        data = make_real_mp3(3)
+        self.rec = Recording.objects.create(owner=self.alice, surah=112, start_ayah=1, end_ayah=4,
+                                            audio=SimpleUploadedFile("x.mp3", data), size_bytes=len(data))
+        self.client.force_login(self.alice)
+
+    def create(self):
+        r = self.client.post(reverse("video_new"), {"recording": self.rec.pk})
+        self.assertEqual(r.status_code, 302)
+        return VideoProject.objects.get()
+
+    def settings_data(self, p, **changes):
+        data = {f: getattr(p, f) for f in ("audio_source", "start_ayah", "end_ayah", "theme", "orientation",
+                                           "font_scale", "align", "position", "color", "scrim")}
+        data.update({f: "on" for f in ("basmala", "show_reference", "motion") if getattr(p, f)})
+        data.update(changes)
+        return data
+
+
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class VideoViewTests(VideoCase):
+    def test_new_project_is_labelled_approximate_and_previews(self):
+        p = self.create()
+        self.assertEqual((p.timing_mode, len(p.timings), p.basmala), ("approximate", 5, True))
+        page = self.client.get(reverse("video_edit", args=[p.pk]))
+        self.assertContains(page, "وليس مزامنة دقيقة")
+        for segment in (0, 1, 2):
+            r = self.client.get(reverse("video_frame", args=[p.pk, segment, 0]))
+            self.assertEqual((r.status_code, r["Content-Type"]), (200, "image/jpeg"))
+        self.assertEqual(self.client.get(reverse("video_frame", args=[p.pk, 9, 0])).status_code, 404)
+
+    def test_recording_without_a_range_cannot_become_a_video(self):
+        rec = self.make(self.alice)
+        Recording.objects.filter(pk=rec.pk).update(start_ayah=None, end_ayah=None)
+        self.client.post(reverse("video_new"), {"recording": rec.pk})
+        self.assertEqual(VideoProject.objects.count(), 0)
+
+    def test_manual_timing_and_range_change(self):
+        p = self.create()
+        url = reverse("video_timing", args=[p.pk])
+        self.client.post(url, {"action": "save", "t": ["0.1", "0.5", "1.0", "1.5", "2.0"]})
+        p.refresh_from_db()
+        self.assertEqual((p.timing_mode, p.timings), ("manual", [0.1, 0.5, 1.0, 1.5, 2.0]))
+        self.client.post(url, {"action": "save", "t": ["0.1", "2.0", "1.0", "1.5", "2.5"]})
+        p.refresh_from_db()
+        self.assertEqual(p.timings, [0.1, 0.5, 1.0, 1.5, 2.0])  # rejected, unchanged
+        self.client.post(reverse("video_edit", args=[p.pk]), self.settings_data(p, end_ayah=2))
+        p.refresh_from_db()
+        self.assertEqual((p.end_ayah, p.timing_mode, len(p.timings)), (2, "approximate", 3))
+
+    def test_ayahs_outside_the_recording_are_rejected(self):
+        p = self.create()
+        self.client.post(reverse("video_edit", args=[p.pk]), self.settings_data(p, end_ayah=5))
+        p.refresh_from_db()
+        self.assertEqual(p.end_ayah, 4)
+
+    def test_export_download_publish_mark_and_delete(self):
+        p = self.create()
+        r = self.client.post(reverse("video_export", args=[p.pk]), HTTP_ACCEPT="application/json")
+        self.assertEqual(r.status_code, 202)
+        p.refresh_from_db()
+        self.assertEqual((p.status, p.progress, p.error), ("done", 100, ""))
+        self.assertIsNone(p.published_at)  # never published automatically
+        path = Path(p.output.path)
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height",
+                                "-show_entries", "format=duration", "-of", "json", str(path)],
+                               capture_output=True, check=True)
+        info = json.loads(probe.stdout)
+        self.assertEqual({s["codec_name"] for s in info["streams"]}, {"h264", "aac"})
+        self.assertIn((1920, 1080), [(s.get("width"), s.get("height")) for s in info["streams"]])
+        self.assertAlmostEqual(float(info["format"]["duration"]), p.duration_seconds, delta=0.2)
+        r = self.client.get(reverse("video_file", args=[p.pk]), {"download": 1})
+        self.assertEqual((r.status_code, r["Content-Type"]), (200, "video/mp4"))
+        self.assertIn("attachment", r["Content-Disposition"])
+        self.client.post(reverse("video_published", args=[p.pk]))
+        p.refresh_from_db()
+        self.assertIsNotNone(p.published_at)
+        self.assertEqual(services.activity(self.alice)["videos_published"], 1)
+        self.client.post(reverse("video_edit", args=[p.pk]), self.settings_data(p, theme="night"))
+        p.refresh_from_db()
+        self.assertTrue(p.stale)
+        self.client.post(reverse("video_delete", args=[p.pk]))
+        self.assertFalse(path.exists())
+
+    def test_failed_export_can_be_retried(self):
+        p = self.create()
+        VideoProject.objects.filter(pk=p.pk).update(duration_seconds=2.0, timings=[0, 0.3, 0.6, 0.9, 1.2])
+        self.client.post(reverse("video_export", args=[p.pk]), HTTP_ACCEPT="application/json")
+        p.refresh_from_db()
+        self.assertEqual(p.status, "failed")  # the audio no longer matches the saved length
+        self.assertTrue(p.error)
+        self.assertFalse(p.output)
+        self.assertContains(self.client.get(reverse("video_edit", args=[p.pk])), "أعد المحاولة")
+        self.client.post(reverse("video_timing", args=[p.pk]), {"action": "approximate"})
+        self.client.post(reverse("video_export", args=[p.pk]), HTTP_ACCEPT="application/json")
+        p.refresh_from_db()
+        self.assertEqual(p.status, "done")
+
+    def test_one_job_at_a_time(self):
+        p = self.create()
+        ProcessingJob.objects.create(owner=self.alice, recording=self.rec, kind="save", status="running")
+        r = self.client.post(reverse("video_export", args=[p.pk]), HTTP_ACCEPT="application/json")
+        self.assertEqual(r.status_code, 409)
+
+    def test_other_users_cannot_reach_a_project(self):
+        p = self.create()
+        self.client.force_login(self.bob)
+        for name, args in (("video_edit", [p.pk]), ("video_status", [p.pk]), ("video_file", [p.pk]),
+                           ("video_delete", [p.pk]), ("video_frame", [p.pk, 0, 0])):
+            self.assertEqual(self.client.get(reverse(name, args=args)).status_code, 404, name)
+        for name in ("video_export", "video_cancel", "video_timing", "video_published", "video_delete"):
+            self.assertEqual(self.client.post(reverse(name, args=[p.pk])).status_code, 404, name)
+        self.assertEqual(self.client.post(reverse("video_new"), {"recording": self.rec.pk}).status_code, 404)
+
+
+@override_settings(PRIVATE_AUDIO_ROOT=Path(TMP))
+class BackgroundTests(BaseCase):
+    def upload(self, data, approved=True):
+        fields = {"name": "بحر", "credit": "تصويري", "image": SimpleUploadedFile("p.jpg", data)}
+        if approved:
+            fields["approved"] = "on"
+        return self.client.post(reverse("backgrounds"), fields)
+
+    def test_upload_is_checked_stripped_and_private(self):
+        self.client.force_login(self.alice)
+        for bad in (b"not an image", picture(300, 200)):
+            self.assertEqual(self.upload(bad).status_code, 200)
+        self.assertEqual(self.upload(picture(), approved=False).status_code, 200)
+        self.assertEqual(Background.objects.count(), 0)
+        self.assertEqual(self.upload(picture(3000, 2000, exif=True)).status_code, 302)
+        item = Background.objects.get()
+        with Image.open(item.image.path) as img:
+            self.assertEqual((max(img.size), dict(img.getexif())), (2600, {}))
+        self.assertEqual(self.client.get(reverse("background_image", args=[item.pk])).status_code, 200)
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(reverse("background_image", args=[item.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("background_delete", args=[item.pk])).status_code, 404)
+
+
+class ActivityTests(BaseCase):
+    def test_counts_and_week_start(self):
+        self.assertEqual(services.week_start(date(2026, 12, 27)), date(2026, 12, 26))  # Sunday -> Saturday
+        self.assertEqual(services.week_start(date(2026, 12, 26)), date(2026, 12, 26))
+        rec = self.make(self.alice, status="draft")
+        self.make(self.bob)
+        act = services.activity(self.alice)
+        self.assertEqual((act["week"], act["month"], act["no_duration"], act["jobs"]), (1, 1, 1, []))
+        ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", status="failed")
+        self.client.force_login(self.alice)
+        self.assertContains(self.client.get(reverse("dashboard")), "فشل")
+
+
+from unittest import mock
+
+from .video import translation as video_translation
+
+
+def fake_quranenc(path):
+    """Stands in for the QuranEnc API; the strings are placeholders, not translations."""
+    if path.startswith("translations/list"):
+        return {"translations": [{"key": "english_saheeh", "version": "9.9"}]}
+    if "/aya/" in path:
+        return {"result": {"sura": "1", "aya": "1", "translation": "placeholder opening"}}
+    sura = path.split("/")[3].split("?")[0]
+    return {"result": [{"sura": sura, "aya": str(a), "translation": f"placeholder {a}"} for a in range(1, 287)]}
+
+
+class TranslationTests(TestCase):
+    def test_snapshot_keeps_name_version_and_exact_text(self):
+        with mock.patch.object(video_translation, "_get", fake_quranenc):
+            snap = video_translation.fetch("english_saheeh", 112, 2, 3, True)
+        self.assertEqual((snap["version"], snap["surah"], snap["ayahs"]),
+                         ("9.9", 112, {"2": "placeholder 2", "3": "placeholder 3", "0": "placeholder opening"}))
+
+    def test_only_footnote_numbers_are_removed(self):
+        def marked(path):
+            data = fake_quranenc(path)
+            if "/sura/" in path:
+                data["result"][0]["translation"] = "word,[12] [is] word.[3]"
+            return data
+
+        with mock.patch.object(video_translation, "_get", marked):
+            snap = video_translation.fetch("english_saheeh", 112, 1, 1, False)
+        self.assertEqual(snap["ayahs"]["1"], "word, [is] word.")
+
+    def test_incomplete_or_unknown_is_rejected(self):
+        with mock.patch.object(video_translation, "_get", fake_quranenc):
+            for args in (("english_other", 112, 1, 2, False), ("english_saheeh", 2, 280, 290, False)):
+                with self.assertRaises(video_translation.TranslationError):
+                    video_translation.fetch(*args)
+
+    def test_longest_ayah_fits_both_sizes_without_cutting(self):
+        long_text = ("placeholder wording with āīū ḥ ʿ and ﷺ " * 40)[:1400].strip()
+        snap = {"surah": 2, "name": "x", "version": "1", "ayahs": {"282": long_text}}
+        for orientation in ("landscape", "portrait"):
+            style = video_render.Style(orientation=orientation, translation=snap)
+            (segment,) = video_render.build_segments(2, 282, 282, False, style)
+            for card in range(len(segment.cards)):
+                video_render.card_layer(style, 2, segment, card)
+        font = video_text.LatinFont()
+        self.assertEqual(" ".join(font.wrap(long_text, 24, 900)).split(), long_text.split())
+
+    def test_translation_of_another_verse_is_never_drawn(self):
+        style = video_render.Style(translation={"surah": 2, "name": "x", "version": "1", "ayahs": {"1": "placeholder"}})
+        (segment,) = video_render.build_segments(112, 1, 1, False, style)
+        with self.assertRaises(video_text.TextError):
+            video_render.card_layer(style, 112, segment, 0)
+
+
+@override_settings(AUDIO_JOBS_INLINE=True)
+@unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+class VideoTranslationViewTests(VideoCase):
+    def test_choose_fail_and_remove(self):
+        p = self.create()
+        url = reverse("video_edit", args=[p.pk])
+
+        def offline(path):
+            raise video_translation.TranslationError("offline")
+
+        with mock.patch.object(video_translation, "_get", offline):
+            self.client.post(url, self.settings_data(p, translation_key="english_saheeh"))
+        p.refresh_from_db()
+        self.assertEqual((p.translation_key, p.translation), ("", {}))
+        with mock.patch.object(video_translation, "_get", fake_quranenc):
+            self.client.post(url, self.settings_data(p, translation_key="english_saheeh"))
+        p.refresh_from_db()
+        self.assertEqual(sorted(p.translation["ayahs"]), ["0", "1", "2", "3", "4"])
+        r = self.client.get(reverse("video_frame", args=[p.pk, 2, 0]))
+        self.assertEqual(r.status_code, 200)
+        self.client.post(url, self.settings_data(p, translation_key=""))
+        p.refresh_from_db()
+        self.assertEqual(p.translation, {})
+
+
+
+class HardeningTests(BaseCase):
+    def test_oversized_request_is_refused_before_it_is_read(self):
+        with override_settings(MAX_AUDIO_MB=1):
+            r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", b"x" * (4 * 1024 * 1024))})
+        self.assertEqual(r.status_code, 413)
+
+    @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+    def test_fake_mp3_header_is_rejected(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", b"ID3" + b"\0" * 2000), "surah": 1})
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(Recording.objects.exists())
+
+    def test_admin_signs_in_through_the_throttled_login(self):
+        url = f"/{settings.ADMIN_URL}login/"
+        r = self.client.post(url, {"username": "alice", "password": "correct-horse-battery"})
+        self.assertIn(reverse("login"), r["Location"])
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_second_job_is_refused(self):
+        rec = self.make(self.alice)
+        ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", status="queued")
+        with self.assertRaises(jobs.Busy):
+            jobs.start(rec, self.alice, "save", {})
+        self.assertEqual(ProcessingJob.objects.count(), 1)
+
+    def test_side_menu_marks_the_current_page(self):
+        self.client.force_login(self.alice)
+        body = self.client.get(reverse("library")).content.decode()
+        self.assertIn('id="side"', body)
+        self.assertEqual(body.count('aria-current="page"'), 1)

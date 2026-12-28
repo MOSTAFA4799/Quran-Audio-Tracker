@@ -1,0 +1,24 @@
+{% extends "tracker/base.html" %}
+{% block title %}صور الخلفيات{% endblock %}
+{% block content %}
+<a class="text-teal" href="{% url 'video_list' %}">← الفيديوهات</a>
+<h1 class="mt-2 text-2xl font-bold">صور الخلفيات</h1>
+<form method="post" enctype="multipart/form-data" class="card field mt-4 max-w-xl space-y-3">{% csrf_token %}
+  {% if form.errors %}<div class="errorlist" role="alert">{% for field, errors in form.errors.items %}{% for e in errors %}<p>{{ e }}</p>{% endfor %}{% endfor %}</div>{% endif %}
+  <div><label for="{{ form.image.id_for_label }}">{{ form.image.label }}</label>{{ form.image }}</div>
+  <div><label for="{{ form.name.id_for_label }}">{{ form.name.label }}</label>{{ form.name }}</div>
+  <div><label for="{{ form.credit.id_for_label }}">{{ form.credit.label }}</label>{{ form.credit }}<p class="text-sm text-navy/70">{{ form.credit.help_text }}</p></div>
+  <label class="!mb-0 flex items-start gap-3 font-normal">{{ form.approved }}<span>{{ form.approved.label }}</span></label>
+  <button class="btn" type="submit">ارفع الصورة</button>
+</form>
+<ul class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+  {% for item in items %}
+  <li class="card">
+    <img class="aspect-video w-full rounded-xl object-cover" src="{% url 'background_image' item.pk %}" alt="{{ item.name }}" loading="lazy">
+    <p class="mt-2 font-bold">{{ item.name }}</p>
+    <p class="break-words text-sm text-navy/70">{{ item.credit }}</p>
+    <form method="post" action="{% url 'background_delete' item.pk %}" class="mt-2">{% csrf_token %}<button class="btn-quiet" type="submit">حذف</button></form>
+  </li>
+  {% empty %}<li class="card text-navy/70">لم ترفع صوراً بعد. المظاهر المرسومة متاحة دائماً.</li>{% endfor %}
+</ul>
+{% endblock %}

@@ -22,10 +22,26 @@
 </section>
 
 <section class="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="إحصاءات التسجيلات">
-  <a class="card block hover:border-teal" href="{% url 'library' %}?status=draft"><span class="num block text-3xl font-bold">{{ st.by_status.draft }}</span><span class="text-navy/70">مسودة</span></a>
+  <a class="card block hover:border-teal" href="{% url 'library' %}"><span class="num block text-3xl font-bold">{{ st.total }}</span><span class="text-navy/70">كل التسجيلات</span></a>
+  <div class="card"><span class="num block text-3xl font-bold">{% if not st.has_duration %}—{% elif st.minutes < 60 %}{{ st.minutes }}{% else %}{{ st.hours|stringformat:"s" }}{% endif %}</span><span class="text-navy/70">{% if st.has_duration and st.minutes < 60 %}دقيقة تلاوة{% else %}ساعة تلاوة{% endif %}</span>{% if act.no_duration %}<span class="block text-xs text-navy/70">{{ act.no_duration }} تسجيل بلا مدة معروفة غير محسوب</span>{% endif %}</div>
+  <div class="card"><span class="num block text-3xl font-bold">{{ act.week }}</span><span class="text-navy/70">جديد هذا الأسبوع</span><span class="block text-xs text-navy/70">من السبت</span></div>
+  <div class="card"><span class="num block text-3xl font-bold">{{ act.month }}</span><span class="text-navy/70">جديد هذا الشهر</span></div>
+  <a class="card block hover:border-teal" href="{% url 'library' %}?status=draft"><span class="num block text-3xl font-bold">{{ st.by_status.draft }}</span><span class="text-navy/70">مسودة تنتظر المراجعة</span></a>
   <a class="card block hover:border-teal" href="{% url 'library' %}?status=reviewed"><span class="num block text-3xl font-bold text-blue">{{ st.by_status.reviewed }}</span><span class="text-navy/70">تمت المراجعة</span></a>
-  <a class="card block hover:border-teal" href="{% url 'library' %}?status=published"><span class="num block text-3xl font-bold text-teal">{{ st.by_status.published }}</span><span class="text-navy/70">منشور</span></a>
-  <div class="card"><span class="num block text-3xl font-bold">{% if st.has_duration %}{{ st.hours }}{% else %}—{% endif %}</span><span class="text-navy/70">ساعة تسجيل{% if not st.has_duration %} (تُحسب مع ffmpeg){% endif %}</span></div>
+  <a class="card block hover:border-teal" href="{% url 'library' %}?status=published"><span class="num block text-3xl font-bold text-teal">{{ st.by_status.published }}</span><span class="text-navy/70">تلاوة منشورة</span></a>
+  <a class="card block hover:border-teal" href="{% url 'video_list' %}"><span class="num block text-3xl font-bold text-teal">{{ act.videos_published }}</span><span class="text-navy/70">فيديو منشور</span><span class="block text-xs text-navy/70">من {{ act.videos_exported }} مُصدَّر، حسب علامتك</span></a>
+</section>
+
+<section class="card mt-5">
+  <h2 class="mb-2 font-bold">مهام المعالجة</h2>
+  {% for row in act.jobs %}
+    <a class="flex justify-between gap-3 border-b border-navy/5 py-2 last:border-0" href="{% if row.what == 'تصدير فيديو' %}{% url 'video_edit' row.job.pk %}{% else %}{% url 'recording_enhance' row.job.recording.pk %}{% endif %}">
+      <span>{{ row.what }} · {{ row.job.recording.surah_obj.name_ar }} <span class="num">{{ row.job.recording.range_label }}</span></span>
+      <span class="shrink-0 text-sm {% if row.job.status == 'failed' %}text-[#9B2C2C]{% else %}text-teal{% endif %}">{{ row.job.get_status_display }}{% if row.job.active %} <span class="num">{{ row.job.progress }}%</span>{% endif %}</span>
+    </a>
+  {% empty %}
+    <p class="text-navy/70">لا توجد مهام معالجة بعد.</p>
+  {% endfor %}
 </section>
 
 <div class="mt-5 grid gap-5 md:grid-cols-2">
@@ -59,7 +75,7 @@
 <section class="card mt-5">
   <div class="mb-3 flex items-center justify-between"><h2 class="font-bold">آخر الأحداث</h2><a class="text-teal" href="{% url 'history' %}">السجل الكامل</a></div>
   {% for e in events %}
-    <p class="flex justify-between gap-3 border-b border-navy/5 py-2 last:border-0"><span>{{ e.get_kind_display }} · {{ e.label }}{% if e.detail %} <span class="text-navy/60">({{ e.detail }})</span>{% endif %}</span><span class="num shrink-0 text-sm text-navy/60">{{ e.created_at|date:"m-d H:i" }}</span></p>
+    <p class="flex justify-between gap-3 border-b border-navy/5 py-2 last:border-0"><span>{{ e.get_kind_display }} · {{ e.label }}{% if e.detail %} <span class="text-navy/70">({{ e.detail }})</span>{% endif %}</span><span class="num shrink-0 text-sm text-navy/70">{{ e.created_at|date:"m-d H:i" }}</span></p>
   {% empty %}
     <p class="text-navy/70">لا توجد أحداث بعد. ابدأ برفع أول تسجيل.</p>
   {% endfor %}

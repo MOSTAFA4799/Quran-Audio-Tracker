@@ -16,6 +16,14 @@
 
 @layer components {
   .num { font-family: MSLabSora, MSLabArabic, sans-serif; font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; display: inline-block; }
+  /* Side navigation: fixed column on wide screens (right side in RTL), slide-over panel on small ones. */
+  .side { @apply fixed inset-y-0 right-0 z-30 hidden w-60 flex-col overflow-y-auto bg-navy p-4 text-white lg:flex; }
+  .side.open { display: flex; }
+  .side :focus-visible { outline-color: #4FD1C5; }
+  .side-link { @apply flex min-h-[44px] items-center rounded-lg px-3 text-white/85 hover:bg-white/10; }
+  .side-link[aria-current=page] { @apply bg-white/15 font-bold text-white; box-shadow: inset -4px 0 0 #4FD1C5; }
+  .skip-link { @apply sr-only focus:not-sr-only focus:fixed focus:right-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-navy; }
+  form[aria-busy=true] button[type=submit] { opacity: .6; cursor: progress; }
   .card { @apply rounded-2xl bg-white border border-navy/10 p-5; }
   .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 font-bold bg-teal text-white min-h-[48px] transition-colors hover:bg-teal-dark; }
   .btn-quiet { @apply inline-flex items-center justify-center rounded-xl px-4 py-2 font-bold bg-tint text-teal min-h-[44px] hover:bg-aqua/30; }

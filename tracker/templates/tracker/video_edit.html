@@ -1,0 +1,110 @@
+{% extends "tracker/base.html" %}{% load static %}
+{% block title %}محرر الفيديو{% endblock %}
+{% block content %}
+<a class="text-teal" href="{% url 'video_list' %}">← الفيديوهات</a>
+<h1 class="mt-2 text-2xl font-bold">فيديو · {{ p.recording.surah_obj.name_ar }} <span class="num">{{ p.start_ayah }}–{{ p.end_ayah }}</span></h1>
+{% if error %}<p class="card mt-3 text-[#9B2C2C]" role="alert">{{ error }}</p>{% endif %}
+{% if not ffmpeg %}<p class="card mt-3">ffmpeg غير مثبّت على هذا الجهاز، فلا يمكن التصدير.</p>{% endif %}
+
+<nav class="mt-3 flex flex-wrap gap-2" aria-label="خطوات إنشاء الفيديو">
+  <a class="btn-quiet" href="#video-form">١. الإعدادات</a>
+  <a class="btn-quiet" href="#timing">٢. التوقيت</a>
+  <a class="btn-quiet" href="#export">٣. التصدير</a>
+</nav>
+
+<div class="mt-4 grid items-start gap-4 lg:grid-cols-2">
+
+<section id="preview" class="card lg:sticky lg:top-4 lg:col-start-2 lg:row-start-1">
+  <h2 class="font-bold">المعاينة</h2>
+  {% if first_frame %}
+  <img id="frame" class="mx-auto mt-2 max-h-[70vh] w-auto max-w-full rounded-xl bg-navy" src="{{ first_frame }}" alt="معاينة الإطار كما سيظهر في الفيديو">
+  {% endif %}
+  {% if audio_url %}<audio id="video-audio" class="mt-2 w-full" controls preload="none" src="{{ audio_url }}"></audio>{% endif %}
+  <p class="mt-2 text-sm text-navy/70">شغّل الصوت لترى الآيات في أوقاتها. المعاينة بالإعدادات المحفوظة، بدون حركة الخلفية.</p>
+  <p class="mt-1 text-sm font-bold {% if p.timing_mode == 'manual' %}text-teal{% else %}text-[#9B2C2C]{% endif %}">{% if p.timing_mode == 'manual' %}التوقيت: يدوي (ضبطته بنفسك){% else %}التوقيت: تقريبي حسب طول الآيات، وليس مزامنة دقيقة{% endif %}</p>
+  {{ cues|json_script:"cues" }}
+</section>
+
+<div class="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
+<form id="video-form" method="post" class="card field space-y-3" novalidate>{% csrf_token %}
+  <h2 class="font-bold">١. الصوت والآيات والمظهر</h2>
+  {% if form.errors %}<div class="errorlist" role="alert">{% for field, errors in form.errors.items %}{% for e in errors %}<p>{{ e }}</p>{% endfor %}{% endfor %}</div>{% endif %}
+  <div class="grid grid-cols-2 gap-3">
+    <div class="col-span-2"><label for="{{ form.audio_source.id_for_label }}">{{ form.audio_source.label }}</label>{{ form.audio_source }}</div>
+    <div><label for="{{ form.start_ayah.id_for_label }}">{{ form.start_ayah.label }}</label>{{ form.start_ayah }}</div>
+    <div><label for="{{ form.end_ayah.id_for_label }}">{{ form.end_ayah.label }}</label>{{ form.end_ayah }}</div>
+    <div><label for="{{ form.theme.id_for_label }}">{{ form.theme.label }}</label>{{ form.theme }}</div>
+    <div><label for="{{ form.orientation.id_for_label }}">{{ form.orientation.label }}</label>{{ form.orientation }}</div>
+    <div class="col-span-2"><label for="{{ form.translation_key.id_for_label }}">{{ form.translation_key.label }}</label>{{ form.translation_key }}
+      <p class="mt-1 text-sm text-navy/70">من <a class="text-teal" href="https://quranenc.com" rel="noopener noreferrer" target="_blank">QuranEnc.com</a> بنصها كما هو، بدون الحواشي، مع اسم الترجمة وإصدارها على الفيديو. شروط إعادة الاستخدام غير منشورة على الموقع.</p></div>
+    <div class="col-span-2"><label for="{{ form.background.id_for_label }}">{{ form.background.label }}</label>{{ form.background }}</div>
+    <div><label for="{{ form.position.id_for_label }}">{{ form.position.label }}</label>{{ form.position }}</div>
+    <div><label for="{{ form.align.id_for_label }}">{{ form.align.label }}</label>{{ form.align }}</div>
+    <div><label for="{{ form.font_scale.id_for_label }}">{{ form.font_scale.label }}</label>{{ form.font_scale }}</div>
+    <div><label for="{{ form.scrim.id_for_label }}">{{ form.scrim.label }}</label>{{ form.scrim }}</div>
+    <div><label for="{{ form.color.id_for_label }}">{{ form.color.label }}</label>{{ form.color }}</div>
+  </div>
+  <label class="!mb-0 flex items-start gap-3 font-normal">{{ form.basmala }}<span>{{ form.basmala.label }}</span></label>
+  <label class="!mb-0 flex items-start gap-3 font-normal">{{ form.show_reference }}<span>{{ form.show_reference.label }}</span></label>
+  <label class="!mb-0 flex items-start gap-3 font-normal">{{ form.motion }}<span>{{ form.motion.label }}</span></label>
+  {{ themes|json_script:"themes" }}
+  <button class="btn w-full" type="submit">احفظ وحدّث المعاينة</button>
+</form>
+
+<section id="timing" class="card field">
+  <h2 class="font-bold">٢. توقيت الآيات (بالثواني)</h2>
+  <p class="mt-1 text-sm text-navy/70">للتوقيت اليدوي: اضغط «ابدأ التسجيل»، ثم اضغط «التالي» لحظة بداية كل آية وأنت تسمع، ثم احفظ.</p>
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    <button type="button" id="tap-start" class="btn-quiet">ابدأ التسجيل</button>
+    <button type="button" id="tap-next" class="btn" disabled>التالي</button>
+    <span id="tap-status" class="text-sm" role="status"></span>
+  </div>
+  <form id="timing-form" method="post" action="{% url 'video_timing' p.pk %}" class="mt-3">{% csrf_token %}
+    <ol class="grid max-h-96 grid-cols-2 gap-2 overflow-y-auto p-1 sm:grid-cols-3">
+      {% for row in rows %}
+      <li><label class="!font-normal text-sm" for="t{{ forloop.counter }}">{{ row.label }}</label>
+        <input type="number" name="t" id="t{{ forloop.counter }}" step="0.01" min="0" value="{{ row.value }}" inputmode="decimal"></li>
+      {% endfor %}
+    </ol>
+    <div class="mt-3 flex flex-wrap gap-2">
+      <button class="btn" type="submit" name="action" value="save">احفظ التوقيت اليدوي</button>
+      <button class="btn-quiet" type="submit" name="action" value="approximate" formnovalidate>أعد التقسيم التقريبي</button>
+    </div>
+  </form>
+  <p class="mt-2 text-sm text-navy/70">مدة الصوت: <span class="num">{{ p.duration_seconds|floatformat:"1u" }}</span> ثانية</p>
+</section>
+
+<section id="export" class="card" data-status-url="{% url 'video_status' p.pk %}" data-active="{{ p.active|yesno:'1,0' }}">
+  <h2 class="font-bold">٣. التصدير والتنزيل</h2>
+  <p id="export-label" class="mt-1" role="status">{{ p.get_status_display }}{% if p.active %} {{ p.progress }}%{% endif %}</p>
+  <progress id="export-bar" max="100" value="{{ p.progress }}" aria-labelledby="export-label"{% if not p.active %} hidden{% endif %}></progress>
+  <p id="export-error" class="text-sm text-[#9B2C2C]" role="alert">{{ p.error }}</p>
+  {% if p.stale %}<p class="text-sm text-[#9B2C2C]">تغيّرت الإعدادات بعد آخر تصدير. صدّر من جديد ليظهر التغيير.</p>{% endif %}
+  <div class="mt-2 flex flex-wrap gap-2">
+    <form id="export-form" method="post" action="{% url 'video_export' p.pk %}"{% if p.active %} hidden{% endif %}>{% csrf_token %}
+      <button class="btn" type="submit"{% if not ffmpeg %} disabled{% endif %}>{% if p.status == "failed" or p.status == "cancelled" %}أعد المحاولة{% else %}صدّر الفيديو{% endif %}</button>
+    </form>
+    <form id="cancel-form" method="post" action="{% url 'video_cancel' p.pk %}"{% if not p.active %} hidden{% endif %}>{% csrf_token %}
+      <button class="btn-quiet" type="submit">إلغاء التصدير</button>
+    </form>
+  </div>
+  {% if p.output and not p.active %}
+  <div class="mt-4 border-t border-navy/10 pt-3">
+    <p class="text-sm text-navy/70">آخر تصدير: <span class="num">{{ p.exported_at|date:"Y-m-d H:i" }}</span></p>
+    <video class="mt-2 max-h-[60vh] w-full rounded-xl bg-navy" controls preload="none" src="{% url 'video_file' p.pk %}"></video>
+    <div class="mt-2 flex flex-wrap gap-2">
+      <a class="btn" href="{% url 'video_file' p.pk %}?download=1">تنزيل MP4</a>
+      <form method="post" action="{% url 'video_published' p.pk %}">{% csrf_token %}
+        <button class="btn-quiet" type="submit">{% if p.published_at %}ألغِ علامة «منشور»{% else %}علّمه كمنشور{% endif %}</button>
+      </form>
+    </div>
+    <p class="mt-1 text-xs text-navy/70">العلامة لإحصاءاتك فقط. التطبيق لا يرفع الفيديو لأي موقع.</p>
+  </div>
+  {% endif %}
+  <a class="mt-3 inline-block text-sm text-[#9B2C2C]" href="{% url 'video_delete' p.pk %}">حذف مشروع الفيديو</a>
+</section>
+</div>
+
+</div>
+<script src="{% static 'tracker/js/video.js' %}" defer></script>
+{% endblock %}

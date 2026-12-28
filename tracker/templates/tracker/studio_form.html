@@ -12,7 +12,7 @@
     {% else %}
       <label for="{{ f.id_for_label }}">{{ f.label }}</label>{{ f }}
     {% endif %}
-    {% if f.help_text %}<p class="mt-1 text-sm text-navy/60">{{ f.help_text }}</p>{% endif %}{{ f.errors }}
+    {% if f.help_text %}<p class="mt-1 text-sm text-navy/70">{{ f.help_text }}</p>{% endif %}{{ f.errors }}
   </div>
   {% endfor %}
   <div class="flex flex-wrap gap-3">

@@ -102,7 +102,7 @@ def _duration(path):
         raise AudioFxError("تعذّر قراءة الملف الصوتي.")
 
 
-def _run(args, expected_seconds, on_fraction, should_cancel, log_level="error"):
+def run_ffmpeg(args, expected_seconds, on_fraction, should_cancel, log_level="error", timeout=TIMEOUT_SECONDS):
     """Run ffmpeg, reporting progress 0..1. Returns its stderr text."""
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-y", "-v", log_level, "-nostats", "-progress", "pipe:1", *args]
     with tempfile.TemporaryFile() as err:
@@ -113,7 +113,7 @@ def _run(args, expected_seconds, on_fraction, should_cancel, log_level="error"):
             timed_out.set()
             proc.kill()
 
-        watchdog = threading.Timer(TIMEOUT_SECONDS, _kill)
+        watchdog = threading.Timer(timeout, _kill)
         watchdog.start()
         try:
             for line in proc.stdout:
@@ -134,14 +134,14 @@ def _run(args, expected_seconds, on_fraction, should_cancel, log_level="error"):
     if timed_out.is_set():
         raise AudioFxError("استغرقت المعالجة وقتاً طويلاً.")
     if proc.returncode != 0:
-        raise AudioFxError("فشلت معالجة الصوت.")
+        raise AudioFxError("فشلت معالجة الملف (ffmpeg).")
     return text
 
 
 def _loudness_filter(target, chain, src, length, on_fraction, should_cancel):
     """Measure first, then apply one steady gain where possible (keeps the recitation's own dynamics)."""
     base = f"loudnorm=I={target}:TP=-1.5:LRA=20"
-    log = _run(["-i", str(src), "-vn", "-af", ",".join(chain + [f"{base}:print_format=json"]), "-f", "null", "-"],
+    log = run_ffmpeg(["-i", str(src), "-vn", "-af", ",".join(chain + [f"{base}:print_format=json"]), "-f", "null", "-"],
                length, on_fraction, should_cancel, log_level="info")
     found = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", log)
     if not found:
@@ -219,7 +219,7 @@ def render(source_file, options, excerpt_start=None, on_progress=None, should_ca
             chain.append(f"afade=t=out:st={max(length - o['fade_out'], 0):.3f}:d={o['fade_out']:.3f}")
 
         low = 35 if loud else 1
-        _run(["-i", str(src), "-vn", "-af", ",".join(chain), "-c:a", "libmp3lame", "-q:a", "2", str(dst)],
+        run_ffmpeg(["-i", str(src), "-vn", "-af", ",".join(chain), "-c:a", "libmp3lame", "-q:a", "2", str(dst)],
              length, lambda f: report(low + f * (95 - low)), should_cancel)
         if not dst.exists():
             raise AudioFxError("فشلت معالجة الصوت.")
@@ -256,6 +256,30 @@ def describe(options):
 
 def changes_something(options):
     return bool(describe(options))
+
+
+def duration_of_path(path):
+    return round(_duration(path), 2)
+
+
+def is_mp3_audio(fileobj):
+    """True when ffprobe finds playable MP3 audio; None when ffprobe is missing and it cannot be checked."""
+    if not available():
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "probe.mp3")
+        with open(path, "wb") as fh:
+            for chunk in iter(lambda: fileobj.read(1024 * 1024), b""):
+                fh.write(chunk)
+        try:
+            out = subprocess.run(
+                ["ffprobe", "-v", "error", "-f", "mp3", "-select_streams", "a:0", "-show_entries",
+                 "stream=codec_name:format=duration", "-of", "default=nw=1:nk=1", str(path)],
+                capture_output=True, text=True, timeout=60)
+            values = out.stdout.split()
+            return out.returncode == 0 and len(values) == 2 and values[0].startswith("mp3") and float(values[1]) > 0
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            return False
 
 
 def duration_of(fileobj):

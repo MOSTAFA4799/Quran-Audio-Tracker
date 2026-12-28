@@ -5,8 +5,8 @@
 <ul class="mt-4 space-y-2">
   {% for e in page %}
   <li class="card flex flex-wrap items-baseline justify-between gap-2">
-    <span><span class="font-bold">{{ e.get_kind_display }}</span> · {% if e.recording_id %}<a class="text-teal" href="{% url 'library' %}#rec-{{ e.recording_id }}">{{ e.label }}</a>{% else %}{{ e.label }}{% endif %}{% if e.detail %} <span class="text-navy/60">({{ e.detail }})</span>{% endif %}</span>
-    <span class="num text-sm text-navy/60">{{ e.created_at|date:"Y-m-d H:i" }}</span>
+    <span><span class="font-bold">{{ e.get_kind_display }}</span> · {% if e.recording_id %}<a class="text-teal" href="{% url 'library' %}#rec-{{ e.recording_id }}">{{ e.label }}</a>{% else %}{{ e.label }}{% endif %}{% if e.detail %} <span class="text-navy/70">({{ e.detail }})</span>{% endif %}</span>
+    <span class="num text-sm text-navy/70">{{ e.created_at|date:"Y-m-d H:i" }}</span>
   </li>
   {% empty %}<li class="card text-center text-navy/70">لا توجد أحداث بعد. سيُسجَّل هنا كل رفع وتعديل وتغيير حالة ونسخة.</li>{% endfor %}
 </ul>

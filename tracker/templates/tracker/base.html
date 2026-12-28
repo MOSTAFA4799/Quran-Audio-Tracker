@@ -9,44 +9,58 @@
   <link rel="icon" href="{% static 'tracker/img/mark.png' %}">
   <link rel="stylesheet" href="{% static 'tracker/css/app.css' %}">
 </head>
-<body class="pb-24 md:pb-10">
+<body class="pb-24 lg:pb-10">
+<a class="skip-link" href="#content">تخطَّ إلى المحتوى</a>
 {% block chrome %}{% if user.is_authenticated %}
-<header class="bg-navy text-white">
-  <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
-    <a href="{% url 'dashboard' %}" class="flex items-center gap-3 font-bold text-xl">
-      <img src="{% static 'tracker/img/mark-reversed.png' %}" alt="" width="36" height="36">
-      <span>تلاوتي</span>
-    </a>
-    <nav class="hidden items-center gap-1 md:flex" aria-label="التنقل الرئيسي">
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'dashboard' %}">الرئيسية</a>
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'library' %}">المكتبة</a>
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'surah_list' %}">السور</a>
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'goals' %}">الأهداف</a>
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_juz' %}">الأجزاء</a>
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'units_hizb' %}">الأحزاب</a>
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'listen_home' %}">صفحة الاستماع</a>
-      <a class="rounded-lg px-3 py-2 hover:bg-white/10" href="{% url 'hadith_today' %}">حديث اليوم</a>
-      <a class="mr-2 rounded-lg bg-aqua px-4 py-2 font-bold text-navy hover:bg-white" href="{% url 'upload' %}">تسجيل جديد</a>
-    </nav>
-    <form method="post" action="{% url 'logout' %}">{% csrf_token %}
-      <button class="rounded-lg px-3 py-2 text-sm text-white/80 hover:bg-white/10" type="submit">خروج</button>
-    </form>
-  </div>
+<header class="flex items-center justify-between gap-3 bg-navy px-4 py-3 text-white lg:hidden">
+  <a href="{% url 'dashboard' %}" class="flex items-center gap-3 text-xl font-bold">
+    <img src="{% static 'tracker/img/mark-reversed.png' %}" alt="" width="36" height="36"><span>تلاوتي</span>
+  </a>
+  <button type="button" id="menu-open" class="hidden min-h-[44px] rounded-lg border border-white/30 px-4 font-bold" aria-controls="side" aria-expanded="false">القائمة</button>
 </header>
-<nav class="fixed inset-x-0 bottom-0 z-10 grid grid-cols-5 border-t border-navy/10 bg-white text-center text-sm md:hidden" aria-label="التنقل">
+<div id="side-shade" class="fixed inset-0 z-20 hidden bg-navy/60 lg:!hidden"></div>
+<aside id="side" class="side" aria-label="القائمة الجانبية">
+  <div class="flex items-center justify-between">
+    <a href="{% url 'dashboard' %}" class="flex items-center gap-3 px-2 text-xl font-bold">
+      <img src="{% static 'tracker/img/mark-reversed.png' %}" alt="" width="36" height="36"><span>تلاوتي</span>
+    </a>
+    <button type="button" id="menu-close" class="min-h-[44px] rounded-lg px-3 lg:hidden">إغلاق</button>
+  </div>
+  <a class="mt-5 flex min-h-[48px] items-center justify-center rounded-xl bg-aqua font-bold text-navy hover:bg-white" href="{% url 'upload' %}">تسجيل جديد</a>
+  {% with name=request.resolver_match.url_name %}
+  <nav class="mt-4 flex flex-col gap-1" aria-label="التنقل الرئيسي">
+    <a class="side-link" href="{% url 'dashboard' %}"{% if name == "dashboard" %} aria-current="page"{% endif %}>الرئيسية</a>
+    <a class="side-link" href="{% url 'library' %}"{% if name == "library" %} aria-current="page"{% endif %}>المكتبة</a>
+    <a class="side-link" href="{% url 'video_list' %}"{% if name == "video_list" or name == "video_edit" or name == "backgrounds" %} aria-current="page"{% endif %}>الفيديو</a>
+    <a class="side-link" href="{% url 'surah_list' %}"{% if name == "surah_list" or name == "surah_detail" %} aria-current="page"{% endif %}>السور</a>
+    <a class="side-link" href="{% url 'units_juz' %}"{% if name == "units_juz" or name == "unit_juz" %} aria-current="page"{% endif %}>الأجزاء</a>
+    <a class="side-link" href="{% url 'units_hizb' %}"{% if name == "units_hizb" or name == "unit_hizb" %} aria-current="page"{% endif %}>الأحزاب</a>
+    <a class="side-link" href="{% url 'goals' %}"{% if name == "goals" or name == "goal_new" or name == "goal_edit" %} aria-current="page"{% endif %}>الأهداف</a>
+    <a class="side-link" href="{% url 'history' %}"{% if name == "history" %} aria-current="page"{% endif %}>السجل</a>
+    <a class="side-link" href="{% url 'listen_home' %}"{% if name == "listen_home" %} aria-current="page"{% endif %}>صفحة الاستماع</a>
+    <a class="side-link" href="{% url 'hadith_today' %}"{% if name == "hadith_today" %} aria-current="page"{% endif %}>حديث اليوم</a>
+  </nav>
+  {% endwith %}
+  <form method="post" action="{% url 'logout' %}" class="mt-auto border-t border-white/15 pt-3">{% csrf_token %}
+    <button class="side-link w-full text-right" type="submit">خروج</button>
+  </form>
+</aside>
+<nav class="fixed inset-x-0 bottom-0 z-10 grid grid-cols-5 border-t border-navy/10 bg-white text-center text-xs lg:hidden" aria-label="التنقل">
   <a class="py-3" href="{% url 'dashboard' %}">الرئيسية</a>
   <a class="py-3" href="{% url 'library' %}">المكتبة</a>
   <a class="py-3 font-bold text-teal" href="{% url 'upload' %}">+ تسجيل</a>
+  <a class="py-3" href="{% url 'video_list' %}">الفيديو</a>
   <a class="py-3" href="{% url 'surah_list' %}">السور</a>
-  <a class="py-3" href="{% url 'goals' %}">الأهداف</a>
 </nav>
 {% endif %}{% endblock %}
-<main class="mx-auto max-w-5xl px-4 py-6">
+<div class="{% block shell %}{% if user.is_authenticated %}lg:pr-60{% endif %}{% endblock %}">
+<main id="content" tabindex="-1" class="mx-auto max-w-5xl px-4 py-6">
   {% if messages %}{% for m in messages %}
     <p role="status" class="mb-4 rounded-xl bg-tint px-4 py-3 font-bold text-teal">{{ m }}</p>
   {% endfor %}{% endif %}
   {% block content %}{% endblock %}
 </main>
+</div>
 <script src="{% static 'tracker/js/app.js' %}" defer></script>
 </body>
 </html>

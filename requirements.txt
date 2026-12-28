@@ -2,3 +2,8 @@ Django>=5.2,<5.3
 whitenoise>=6.7,<7
 gunicorn>=22,<24
 psycopg[binary]>=3.2,<4
+# Quran video creator: verified text and font (pinned), HarfBuzz shaping, FreeType drawing
+quran-text==0.1.0
+uharfbuzz>=0.50,<1
+freetype-py>=2.4,<3
+Pillow>=11,<14

@@ -1,14 +1,17 @@
+import logging
 import re
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
+from django.contrib.auth.views import redirect_to_login
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core import signing
+from django.core.exceptions import PermissionDenied
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db.models import Count, F, Q
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -18,13 +21,16 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from . import hadith, quran
 from . import audiofx, jobs
 from .forms import (EditForm, GoalForm, HadithForm, LibraryFilterForm, NarratorForm, ProcessForm, UploadForm)
-from .models import COUNTED_STATUSES, AudioVersion, Goal, Hadith, Narrator, ProcessingJob, Recording, RecordingEvent
-from .services import Coverage, goal_progress, log_event, stats
+from .models import (COUNTED_STATUSES, AudioVersion, Goal, Hadith, Narrator, ProcessingJob, Recording,
+                     RecordingEvent, VideoProject)
+from .services import Coverage, activity, goal_progress, log_event, stats
 
 AUDIO_SALT = "tracker.audio.v1"
 
 
 # --- login with simple lockout --------------------------------------------
+log = logging.getLogger("tracker.security")
+
 def _client_key(request, username):
     ip = request.META.get("REMOTE_ADDR", "")
     return f"login-fail:{ip}:{(username or '').lower()[:80]}"
@@ -38,6 +44,7 @@ class ThrottledLoginView(auth_views.LoginView):
         key = _client_key(request, request.POST.get("username"))
         if cache.get(key, 0) >= settings.LOGIN_MAX_FAILURES:
             form = self.get_form()
+            log.warning("Login blocked after repeated failures from %s", request.META.get("REMOTE_ADDR", ""))
             form.add_error(None, "محاولات كثيرة. حاول مرة أخرى بعد قليل.")
             return self.render_to_response(self.get_context_data(form=form), status=429)
         return super().post(request, *args, **kwargs)
@@ -50,6 +57,15 @@ class ThrottledLoginView(auth_views.LoginView):
     def form_valid(self, form):
         cache.delete(_client_key(self.request, self.request.POST.get("username")))
         return super().form_valid(form)
+
+
+def admin_login(request):
+    """The admin has no attempt limit of its own, so it signs in through the site's throttled login."""
+    if request.user.is_authenticated:
+        if request.user.is_staff:
+            return redirect("admin:index")
+        raise PermissionDenied
+    return redirect_to_login(reverse("admin:index"), reverse("login"))
 
 
 # --- helpers ----------------------------------------------------------------
@@ -71,7 +87,11 @@ def dashboard(request):
     goals = []
     for g in Goal.objects.filter(owner=request.user)[:3]:
         goals.append({"g": g, **goal_progress(g, request.user)})
+    for stale in [*ProcessingJob.objects.filter(owner=request.user, status__in=ProcessingJob.ACTIVE),
+                  *VideoProject.objects.filter(owner=request.user, status__in=VideoProject.ACTIVE)]:
+        jobs.expire_if_stale(stale)
     return render(request, "tracker/dashboard.html", {
+        "act": activity(request.user),
         "juz": juz, "started": started[:6], "st": stats(request.user, cov), "goals": goals,
         "events": RecordingEvent.objects.filter(owner=request.user)[:6],
         "counted_labels": "تمت المراجعة أو منشور",
@@ -190,14 +210,25 @@ def recording_delete(request, pk):
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)$")
 
 
-def _serve_file(request, fieldfile):
-    """Stream one stored audio file with Range support (needed for seeking on phones)."""
+def _read_slice(path, start, length):
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        while length > 0:
+            chunk = fh.read(min(length, 256 * 1024))
+            if not chunk:
+                return
+            length -= len(chunk)
+            yield chunk
+
+
+def _serve_file(request, fieldfile, content_type="audio/mpeg"):
+    """Stream one stored file with Range support (needed for seeking on phones)."""
     if settings.PRIVATE_AUDIO_BACKEND == "r2":
         return HttpResponseRedirect(fieldfile.storage.url(fieldfile.name))
 
     path = fieldfile.path
     size = fieldfile.size
-    headers = {"Accept-Ranges": "bytes", "Content-Type": "audio/mpeg", "Content-Disposition": "inline"}
+    headers = {"Accept-Ranges": "bytes", "Content-Type": content_type, "Content-Disposition": "inline"}
     m = _RANGE.match(request.headers.get("Range", ""))
     if m and (m.group(1) or m.group(2)):
         if m.group(1):
@@ -211,12 +242,10 @@ def _serve_file(request, fieldfile):
             resp = HttpResponse(status=416)
             resp["Content-Range"] = f"bytes */{size}"
             return resp
-        with open(path, "rb") as fh:
-            fh.seek(start)
-            body = fh.read(end - start + 1)
-        resp = HttpResponse(body, status=206)
+        length = end - start + 1
+        resp = StreamingHttpResponse(_read_slice(path, start, length), status=206)  # videos are large
         resp["Content-Range"] = f"bytes {start}-{end}/{size}"
-        resp["Content-Length"] = str(len(body))
+        resp["Content-Length"] = str(length)
     else:
         resp = FileResponse(open(path, "rb"))
         resp["Content-Length"] = str(size)

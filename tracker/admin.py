@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Hadith, Narrator, Recording
+from .models import Background, Hadith, Narrator, Recording, VideoProject
 
 
 @admin.register(Recording)
@@ -21,3 +21,15 @@ class HadithAdmin(admin.ModelAdmin):
     list_filter = ("kind", "is_published")
     search_fields = ("matn", "title")
     autocomplete_fields = ("narrator",)
+
+
+@admin.register(VideoProject)
+class VideoProjectAdmin(admin.ModelAdmin):
+    list_display = ("owner", "recording", "status", "orientation", "created_at")
+    exclude = ("output",)
+
+
+@admin.register(Background)
+class BackgroundAdmin(admin.ModelAdmin):
+    list_display = ("owner", "name", "credit", "created_at")
+    exclude = ("image",)

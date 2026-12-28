@@ -1,7 +1,7 @@
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from . import views
+from . import video_views, views
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
@@ -29,6 +29,20 @@ urlpatterns = [
     path("recordings/<int:pk>/jobs/<int:job_id>/cancel/", views.recording_job_cancel, name="recording_job_cancel"),
     path("recordings/<int:pk>/download/", views.recording_download, name="recording_download"),
     path("recordings/<int:pk>/versions/<int:version_id>/download/", views.recording_download, name="version_download"),
+    path("videos/", video_views.video_list, name="video_list"),
+    path("videos/new/", video_views.video_new, name="video_new"),
+    path("videos/backgrounds/", video_views.backgrounds, name="backgrounds"),
+    path("videos/backgrounds/<int:pk>/image/", video_views.background_image, name="background_image"),
+    path("videos/backgrounds/<int:pk>/delete/", video_views.background_delete, name="background_delete"),
+    path("videos/<int:pk>/", video_views.video_edit, name="video_edit"),
+    path("videos/<int:pk>/frame/<int:segment>-<int:card>.jpg", video_views.video_frame, name="video_frame"),
+    path("videos/<int:pk>/timing/", video_views.video_timing, name="video_timing"),
+    path("videos/<int:pk>/export/", video_views.video_export, name="video_export"),
+    path("videos/<int:pk>/status/", video_views.video_status, name="video_status"),
+    path("videos/<int:pk>/cancel/", video_views.video_cancel, name="video_cancel"),
+    path("videos/<int:pk>/file/", video_views.video_file, name="video_file"),
+    path("videos/<int:pk>/published/", video_views.video_published, name="video_published"),
+    path("videos/<int:pk>/delete/", video_views.video_delete, name="video_delete"),
     path("studio/hadith/", views.studio_hadith_list, name="studio_hadith_list"),
     path("studio/hadith/new/", views.studio_hadith_edit, name="studio_hadith_new"),
     path("studio/hadith/<int:pk>/edit/", views.studio_hadith_edit, name="studio_hadith_edit"),
