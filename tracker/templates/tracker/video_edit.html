@@ -6,9 +6,15 @@
 {% if error %}<p class="card mt-3 text-[#9B2C2C]" role="alert">{{ error }}</p>{% endif %}
 {% if not ffmpeg %}<p class="card mt-3">ffmpeg غير مثبّت على هذا الجهاز، فلا يمكن التصدير.</p>{% endif %}
 
-<div class="mt-4 grid items-start gap-4 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
+<nav class="mt-3 flex flex-wrap gap-2" aria-label="خطوات إنشاء الفيديو">
+  <a class="btn-quiet" href="#video-form">١. الإعدادات</a>
+  <a class="btn-quiet" href="#timing">٢. التوقيت</a>
+  <a class="btn-quiet" href="#export">٣. التصدير</a>
+</nav>
 
-<section id="preview" class="card lg:col-start-1">
+<div class="mt-4 grid items-start gap-4 lg:grid-cols-2">
+
+<section id="preview" class="card lg:sticky lg:top-4 lg:col-start-2 lg:row-start-1">
   <h2 class="font-bold">المعاينة</h2>
   {% if first_frame %}
   <img id="frame" class="mx-auto mt-2 max-h-[70vh] w-auto max-w-full rounded-xl bg-navy" src="{{ first_frame }}" alt="معاينة الإطار كما سيظهر في الفيديو">
@@ -19,9 +25,9 @@
   {{ cues|json_script:"cues" }}
 </section>
 
-<div class="space-y-4 lg:col-start-2 lg:row-span-2 lg:row-start-1">
+<div class="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
 <form id="video-form" method="post" class="card field space-y-3" novalidate>{% csrf_token %}
-  <h2 class="font-bold">الإعدادات</h2>
+  <h2 class="font-bold">١. الصوت والآيات والمظهر</h2>
   {% if form.errors %}<div class="errorlist" role="alert">{% for field, errors in form.errors.items %}{% for e in errors %}<p>{{ e }}</p>{% endfor %}{% endfor %}</div>{% endif %}
   <div class="grid grid-cols-2 gap-3">
     <div class="col-span-2"><label for="{{ form.audio_source.id_for_label }}">{{ form.audio_source.label }}</label>{{ form.audio_source }}</div>
@@ -30,7 +36,7 @@
     <div><label for="{{ form.theme.id_for_label }}">{{ form.theme.label }}</label>{{ form.theme }}</div>
     <div><label for="{{ form.orientation.id_for_label }}">{{ form.orientation.label }}</label>{{ form.orientation }}</div>
     <div class="col-span-2"><label for="{{ form.translation_key.id_for_label }}">{{ form.translation_key.label }}</label>{{ form.translation_key }}
-      <p class="mt-1 text-sm text-navy/60">من <a class="text-teal" href="https://quranenc.com" rel="noopener noreferrer" target="_blank">QuranEnc.com</a> بنصها كما هو، بدون الحواشي، مع اسم الترجمة وإصدارها على الفيديو. شروط إعادة الاستخدام غير منشورة على الموقع.</p></div>
+      <p class="mt-1 text-sm text-navy/70">من <a class="text-teal" href="https://quranenc.com" rel="noopener noreferrer" target="_blank">QuranEnc.com</a> بنصها كما هو، بدون الحواشي، مع اسم الترجمة وإصدارها على الفيديو. شروط إعادة الاستخدام غير منشورة على الموقع.</p></div>
     <div class="col-span-2"><label for="{{ form.background.id_for_label }}">{{ form.background.label }}</label>{{ form.background }}</div>
     <div><label for="{{ form.position.id_for_label }}">{{ form.position.label }}</label>{{ form.position }}</div>
     <div><label for="{{ form.align.id_for_label }}">{{ form.align.label }}</label>{{ form.align }}</div>
@@ -45,8 +51,31 @@
   <button class="btn w-full" type="submit">احفظ وحدّث المعاينة</button>
 </form>
 
+<section id="timing" class="card field">
+  <h2 class="font-bold">٢. توقيت الآيات (بالثواني)</h2>
+  <p class="mt-1 text-sm text-navy/70">للتوقيت اليدوي: اضغط «ابدأ التسجيل»، ثم اضغط «التالي» لحظة بداية كل آية وأنت تسمع، ثم احفظ.</p>
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    <button type="button" id="tap-start" class="btn-quiet">ابدأ التسجيل</button>
+    <button type="button" id="tap-next" class="btn" disabled>التالي</button>
+    <span id="tap-status" class="text-sm" role="status"></span>
+  </div>
+  <form id="timing-form" method="post" action="{% url 'video_timing' p.pk %}" class="mt-3">{% csrf_token %}
+    <ol class="grid max-h-96 grid-cols-2 gap-2 overflow-y-auto p-1 sm:grid-cols-3">
+      {% for row in rows %}
+      <li><label class="!font-normal text-sm" for="t{{ forloop.counter }}">{{ row.label }}</label>
+        <input type="number" name="t" id="t{{ forloop.counter }}" step="0.01" min="0" value="{{ row.value }}" inputmode="decimal"></li>
+      {% endfor %}
+    </ol>
+    <div class="mt-3 flex flex-wrap gap-2">
+      <button class="btn" type="submit" name="action" value="save">احفظ التوقيت اليدوي</button>
+      <button class="btn-quiet" type="submit" name="action" value="approximate" formnovalidate>أعد التقسيم التقريبي</button>
+    </div>
+  </form>
+  <p class="mt-2 text-sm text-navy/70">مدة الصوت: <span class="num">{{ p.duration_seconds|floatformat:"1u" }}</span> ثانية</p>
+</section>
+
 <section id="export" class="card" data-status-url="{% url 'video_status' p.pk %}" data-active="{{ p.active|yesno:'1,0' }}">
-  <h2 class="font-bold">التصدير</h2>
+  <h2 class="font-bold">٣. التصدير والتنزيل</h2>
   <p id="export-label" class="mt-1" role="status">{{ p.get_status_display }}{% if p.active %} {{ p.progress }}%{% endif %}</p>
   <progress id="export-bar" max="100" value="{{ p.progress }}" aria-labelledby="export-label"{% if not p.active %} hidden{% endif %}></progress>
   <p id="export-error" class="text-sm text-[#9B2C2C]" role="alert">{{ p.error }}</p>
@@ -69,35 +98,12 @@
         <button class="btn-quiet" type="submit">{% if p.published_at %}ألغِ علامة «منشور»{% else %}علّمه كمنشور{% endif %}</button>
       </form>
     </div>
-    <p class="mt-1 text-xs text-navy/60">العلامة لإحصاءاتك فقط. التطبيق لا يرفع الفيديو لأي موقع.</p>
+    <p class="mt-1 text-xs text-navy/70">العلامة لإحصاءاتك فقط. التطبيق لا يرفع الفيديو لأي موقع.</p>
   </div>
   {% endif %}
   <a class="mt-3 inline-block text-sm text-[#9B2C2C]" href="{% url 'video_delete' p.pk %}">حذف مشروع الفيديو</a>
 </section>
 </div>
-
-<section class="card field lg:col-start-1">
-  <h2 class="font-bold">توقيت الآيات (بالثواني)</h2>
-  <p class="mt-1 text-sm text-navy/70">للتوقيت اليدوي: اضغط «ابدأ التسجيل»، ثم اضغط «التالي» لحظة بداية كل آية وأنت تسمع، ثم احفظ.</p>
-  <div class="mt-2 flex flex-wrap items-center gap-2">
-    <button type="button" id="tap-start" class="btn-quiet">ابدأ التسجيل</button>
-    <button type="button" id="tap-next" class="btn" disabled>التالي</button>
-    <span id="tap-status" class="text-sm" role="status"></span>
-  </div>
-  <form id="timing-form" method="post" action="{% url 'video_timing' p.pk %}" class="mt-3">{% csrf_token %}
-    <ol class="grid max-h-96 grid-cols-2 gap-2 overflow-y-auto p-1 sm:grid-cols-3">
-      {% for row in rows %}
-      <li><label class="!font-normal text-sm" for="t{{ forloop.counter }}">{{ row.label }}</label>
-        <input type="number" name="t" id="t{{ forloop.counter }}" step="0.01" min="0" value="{{ row.value }}" inputmode="decimal"></li>
-      {% endfor %}
-    </ol>
-    <div class="mt-3 flex flex-wrap gap-2">
-      <button class="btn" type="submit" name="action" value="save">احفظ التوقيت اليدوي</button>
-      <button class="btn-quiet" type="submit" name="action" value="approximate" formnovalidate>أعد التقسيم التقريبي</button>
-    </div>
-  </form>
-  <p class="mt-2 text-sm text-navy/60">مدة الصوت: <span class="num">{{ p.duration_seconds|floatformat:"1u" }}</span> ثانية</p>
-</section>
 
 </div>
 <script src="{% static 'tracker/js/video.js' %}" defer></script>

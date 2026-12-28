@@ -2,7 +2,7 @@
 {% block title %}تسجيل جديد{% endblock %}
 {% block content %}
 <h1 class="mb-4 text-2xl font-bold">تسجيل جديد</h1>
-<form id="recording-form" method="post" enctype="multipart/form-data" class="card field max-w-xl space-y-4">{% csrf_token %}
+<form id="recording-form" method="post" enctype="multipart/form-data" class="card field max-w-xl space-y-4" data-busy="جارٍ رفع الملف وفحصه. لا تغلق الصفحة.">{% csrf_token %}
   {{ form.non_field_errors }}
   <div><label for="{{ form.audio.id_for_label }}">{{ form.audio.label }}</label>{{ form.audio }}{{ form.audio.errors }}</div>
   <div><label for="{{ form.surah.id_for_label }}">{{ form.surah.label }}</label>{{ form.surah }}{{ form.surah.errors }}</div>
@@ -18,6 +18,7 @@
   <div><label for="{{ form.status.id_for_label }}">{{ form.status.label }}</label>{{ form.status }}
     <p class="mt-1 text-sm text-navy/70">المسودة لا تُحتسب في التقدم. «تمت المراجعة» و«منشور» يُحتسبان. «منشور» يظهر في صفحة الاستماع العامة.</p></div>
   <button class="btn w-full" type="submit">حفظ التسجيل</button>
+  <p class="text-center text-teal" data-busy-note role="status"></p>
 </form>
 {{ surah_counts|json_script:"surah-counts" }}
 {% endblock %}

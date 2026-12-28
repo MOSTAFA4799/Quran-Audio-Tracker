@@ -262,6 +262,26 @@ def duration_of_path(path):
     return round(_duration(path), 2)
 
 
+def is_mp3_audio(fileobj):
+    """True when ffprobe finds playable MP3 audio; None when ffprobe is missing and it cannot be checked."""
+    if not available():
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "probe.mp3")
+        with open(path, "wb") as fh:
+            for chunk in iter(lambda: fileobj.read(1024 * 1024), b""):
+                fh.write(chunk)
+        try:
+            out = subprocess.run(
+                ["ffprobe", "-v", "error", "-f", "mp3", "-select_streams", "a:0", "-show_entries",
+                 "stream=codec_name:format=duration", "-of", "default=nw=1:nk=1", str(path)],
+                capture_output=True, text=True, timeout=60)
+            values = out.stdout.split()
+            return out.returncode == 0 and len(values) == 2 and values[0].startswith("mp3") and float(values[1]) > 0
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            return False
+
+
 def duration_of(fileobj):
     """Duration in seconds of an uploaded/stored file, or None when ffprobe is missing or cannot read it."""
     if not available():

@@ -74,6 +74,10 @@ class UploadForm(RecordingFields):
         f.seek(0)
         if not _looks_like_mp3(head):
             raise ValidationError("الملف ليس MP3 صالحاً.")
+        playable = audiofx.is_mp3_audio(f)  # the header alone can be faked
+        f.seek(0)
+        if playable is False:
+            raise ValidationError("تعذّرت قراءة الصوت داخل الملف. تأكد أنه MP3 سليم.")
         return f
 
     def save(self, owner, commit=True):

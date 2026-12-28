@@ -14,7 +14,7 @@
     <a href="{% url 'surah_detail' r.s.number %}" class="card block hover:border-teal">
       <div class="flex items-baseline justify-between">
         <span class="font-bold">{{ r.s.name_ar }}</span>
-        <span class="num text-sm text-navy/60">{{ r.s.number }}</span>
+        <span class="num text-sm text-navy/70">{{ r.s.number }}</span>
       </div>
       <div class="bar mt-3 pct-{{ r.p.percent }}"><i></i></div>
       <p class="mt-2 flex justify-between text-sm"><span class="num">{{ r.p.done }} / {{ r.p.total }} آية</span><span>{{ r.s.place_ar }}</span></p>

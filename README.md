@@ -88,3 +88,10 @@ three-band equaliser (±6 dB), gentle compression, loudness levelling and an opt
   when you choose it and shown with its name and version. Footnotes are not shown. An ayah split over several
   cards shows its whole translation on each. QuranEnc publishes no reuse terms; see `NOTICE.md`.
 - Export uses much more CPU and memory than the rest of the app and is untested on free hosting tiers.
+
+## Hardening and layout
+- Oversized requests are refused (413) before being read; MP3 uploads are checked with `ffprobe` when installed.
+- The admin signs in through the same attempt-limited login as the site. Attempts are counted per server process.
+- One processing or export job per user at a time. Jobs run in a thread of the web process, not a queue server.
+- App warnings and errors are logged to the console (`DJANGO_LOG_LEVEL`).
+- Side navigation on wide screens; a menu button and bottom bar on phones and tablets.

@@ -9,10 +9,12 @@ import shutil
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.files import File
 from django.core.files.base import ContentFile
 from django.db import connection, transaction
@@ -47,6 +49,18 @@ def ensure_free(user):
                 raise Busy
 
 
+_start_lock = threading.Lock()
+
+
+@contextmanager
+def _one_at_a_time(user):
+    """Check-and-create as one step. The lock covers this process; the row lock covers others on PostgreSQL."""
+    with _start_lock, transaction.atomic():
+        get_user_model().objects.select_for_update().get(pk=user.pk)
+        ensure_free(user)
+        yield
+
+
 def _launch(function, pk):
     if settings.AUDIO_JOBS_INLINE:
         function(pk)
@@ -62,19 +76,19 @@ def _launch(function, pk):
 
 def start(recording, user, kind, options, excerpt_start=None):
     """Create an audio job and run it. Older finished audio jobs are removed."""
-    ensure_free(user)
-    ProcessingJob.objects.filter(owner=user).exclude(status__in=ProcessingJob.ACTIVE).delete()
-    job = ProcessingJob.objects.create(owner=user, recording=recording, kind=kind, settings=options,
-                                       excerpt_start=excerpt_start if kind == "preview" else None)
+    with _one_at_a_time(user):
+        ProcessingJob.objects.filter(owner=user).exclude(status__in=ProcessingJob.ACTIVE).delete()
+        job = ProcessingJob.objects.create(owner=user, recording=recording, kind=kind, settings=options,
+                                           excerpt_start=excerpt_start if kind == "preview" else None)
     _launch(run, job.pk)
     return job
 
 
 def start_video(project):
     """Queue (or retry) the export of a saved project."""
-    ensure_free(project.owner)
-    project.status, project.progress, project.error, project.cancel_requested = "queued", 0, "", False
-    project.save(update_fields=["status", "progress", "error", "cancel_requested", "updated_at"])
+    with _one_at_a_time(project.owner):
+        project.status, project.progress, project.error, project.cancel_requested = "queued", 0, "", False
+        project.save(update_fields=["status", "progress", "error", "cancel_requested", "updated_at"])
     _launch(run_video, project.pk)
     return project
 

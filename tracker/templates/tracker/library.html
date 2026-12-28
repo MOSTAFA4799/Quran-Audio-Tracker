@@ -43,7 +43,7 @@
       <span class="num">{% if rec.duration_seconds %}{{ rec.duration_seconds|floatformat:0 }} ثانية{% else %}المدة غير معروفة{% endif %}</span>
       <span>{% if rec.n_versions %}<span class="num">{{ rec.n_versions }}</span> نسخة محرَّرة{% else %}الأصل فقط{% endif %}</span>
     </p>
-    <p class="mt-1 text-sm {% if rec.status == 'draft' or not rec.has_range %}text-navy/60{% else %}text-teal{% endif %}">
+    <p class="mt-1 text-sm {% if rec.status == 'draft' or not rec.has_range %}text-navy/70{% else %}text-teal{% endif %}">
       {% if rec.counts_toward_progress %}يُحتسب في التقدم{% elif not rec.has_range %}لا يُحتسب: لم تُحدَّد الآيات{% else %}لا يُحتسب: الحالة مسودة{% endif %}
     </p>
     <div class="mt-3 flex flex-wrap gap-2">

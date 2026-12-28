@@ -1,10 +1,13 @@
+import logging
 import re
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
+from django.contrib.auth.views import redirect_to_login
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core import signing
+from django.core.exceptions import PermissionDenied
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db.models import Count, F, Q
@@ -26,6 +29,8 @@ AUDIO_SALT = "tracker.audio.v1"
 
 
 # --- login with simple lockout --------------------------------------------
+log = logging.getLogger("tracker.security")
+
 def _client_key(request, username):
     ip = request.META.get("REMOTE_ADDR", "")
     return f"login-fail:{ip}:{(username or '').lower()[:80]}"
@@ -39,6 +44,7 @@ class ThrottledLoginView(auth_views.LoginView):
         key = _client_key(request, request.POST.get("username"))
         if cache.get(key, 0) >= settings.LOGIN_MAX_FAILURES:
             form = self.get_form()
+            log.warning("Login blocked after repeated failures from %s", request.META.get("REMOTE_ADDR", ""))
             form.add_error(None, "محاولات كثيرة. حاول مرة أخرى بعد قليل.")
             return self.render_to_response(self.get_context_data(form=form), status=429)
         return super().post(request, *args, **kwargs)
@@ -51,6 +57,15 @@ class ThrottledLoginView(auth_views.LoginView):
     def form_valid(self, form):
         cache.delete(_client_key(self.request, self.request.POST.get("username")))
         return super().form_valid(form)
+
+
+def admin_login(request):
+    """The admin has no attempt limit of its own, so it signs in through the site's throttled login."""
+    if request.user.is_authenticated:
+        if request.user.is_staff:
+            return redirect("admin:index")
+        raise PermissionDenied
+    return redirect_to_login(reverse("admin:index"), reverse("login"))
 
 
 # --- helpers ----------------------------------------------------------------

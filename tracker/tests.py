@@ -9,6 +9,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.cache import cache
@@ -24,7 +25,17 @@ from .views import AUDIO_SALT
 
 User = get_user_model()
 TMP = tempfile.mkdtemp()
-MP3 = b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 300
+
+
+def _sample_mp3():
+    """A short real MP3, so uploads pass the ffprobe check; header-only bytes where ffmpeg is missing."""
+    if not shutil.which("ffmpeg"):
+        return b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 300
+    return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=1",
+                           "-c:a", "libmp3lame", "-f", "mp3", "-"], capture_output=True, check=True).stdout
+
+
+MP3 = _sample_mp3()
 
 
 def tearDownModule():
@@ -402,7 +413,8 @@ class StudioViewTests(BaseCase):
         self.assertEqual(rec.versions.count(), 1)
 
     def test_failure_is_recorded(self):
-        rec = self.make(self.alice)  # not real audio
+        rec = self.make(self.alice)
+        Path(rec.audio.path).write_bytes(b"ID3 damaged, not real audio" * 20)
         self.client.force_login(self.alice)
         job = self.run_job(rec, loudness="-16").json()["job"]
         self.assertEqual(job["status"], "failed")
@@ -1117,3 +1129,38 @@ class VideoTranslationViewTests(VideoCase):
         p.refresh_from_db()
         self.assertEqual(p.translation, {})
 
+
+
+class HardeningTests(BaseCase):
+    def test_oversized_request_is_refused_before_it_is_read(self):
+        with override_settings(MAX_AUDIO_MB=1):
+            r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", b"x" * (4 * 1024 * 1024))})
+        self.assertEqual(r.status_code, 413)
+
+    @unittest.skipUnless(audiofx.available(), "ffmpeg not installed")
+    def test_fake_mp3_header_is_rejected(self):
+        self.client.force_login(self.alice)
+        r = self.client.post(reverse("upload"), {"audio": SimpleUploadedFile("a.mp3", b"ID3" + b"\0" * 2000), "surah": 1})
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(Recording.objects.exists())
+
+    def test_admin_signs_in_through_the_throttled_login(self):
+        url = f"/{settings.ADMIN_URL}login/"
+        r = self.client.post(url, {"username": "alice", "password": "correct-horse-battery"})
+        self.assertIn(reverse("login"), r["Location"])
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.client.force_login(self.alice)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_second_job_is_refused(self):
+        rec = self.make(self.alice)
+        ProcessingJob.objects.create(owner=self.alice, recording=rec, kind="save", status="queued")
+        with self.assertRaises(jobs.Busy):
+            jobs.start(rec, self.alice, "save", {})
+        self.assertEqual(ProcessingJob.objects.count(), 1)
+
+    def test_side_menu_marks_the_current_page(self):
+        self.client.force_login(self.alice)
+        body = self.client.get(reverse("library")).content.decode()
+        self.assertIn('id="side"', body)
+        self.assertEqual(body.count('aria-current="page"'), 1)

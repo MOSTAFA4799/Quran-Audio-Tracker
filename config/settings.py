@@ -51,6 +51,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    "tracker.middleware.UploadLimitMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -149,6 +150,16 @@ RECITER_NAME = os.environ.get("RECITER_NAME", "")
 
 # Audio processing runs in a background thread of the web process; set to 1 to run it inside the request.
 AUDIO_JOBS_INLINE = env_bool("AUDIO_JOBS_INLINE", False)
+
+# --- Logging ----------------------------------------------------------------
+# Everything goes to the console, which hosting providers collect. Never log Quran text, file names or secrets.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"line": {"format": "{asctime} {levelname} {name}: {message}", "style": "{"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "line"}},
+    "loggers": {"tracker": {"handlers": ["console"], "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO")}},
+}
 
 # --- Auth ------------------------------------------------------------------
 LOGIN_URL = "login"
