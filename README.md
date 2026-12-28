@@ -95,3 +95,9 @@ three-band equaliser (±6 dB), gentle compression, loudness levelling and an opt
 - One processing or export job per user at a time. Jobs run in a thread of the web process, not a queue server.
 - App warnings and errors are logged to the console (`DJANGO_LOG_LEVEL`).
 - Side navigation on wide screens; a menu button and bottom bar on phones and tablets.
+
+## Narrator biographies
+`python manage.py load_narrators` adds ten Companions (birth, death, biography, battles, hadith count, references)
+as **unpublished drafts**, filling only empty fields. The data in `tracker/data/narrators.json` was gathered with
+AI web research from page summaries: check each entry against its references, then tick "منشور للزوار".
+Blank fields mean no source was opened for them.

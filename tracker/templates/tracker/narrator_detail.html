@@ -5,10 +5,20 @@
 <h1 class="mt-2 text-3xl font-bold">{{ n.name }}</h1>
 {% if n.full_name %}<p class="text-navy/80">{{ n.full_name }}</p>{% endif %}
 {% if n.lifespan %}<p class="text-navy/70">{{ n.lifespan }}</p>{% endif %}
+{% if n.born or n.died or n.hadith_count is not None %}<dl class="card mt-4 space-y-3">
+  {% if n.born %}<div><dt class="font-bold">الميلاد</dt><dd>{{ n.born }}</dd></div>{% endif %}
+  {% if n.died %}<div><dt class="font-bold">الوفاة</dt><dd>{{ n.died }}</dd></div>{% endif %}
+  {% if n.hadith_count is not None %}<div><dt class="font-bold">عدد الأحاديث المروية</dt><dd><span class="num text-2xl font-bold text-teal">{{ n.hadith_count }}</span>{% if n.hadith_count_note %}<p class="text-sm text-navy/70">{{ n.hadith_count_note }}</p>{% endif %}</dd></div>{% endif %}
+</dl>{% endif %}
+{% if n.battles or n.battles_note %}<section class="card mt-4"><h2 class="font-bold">الغزوات والمعارك</h2>
+  {% if n.battles %}<ul class="mt-2 flex flex-wrap gap-2">{% for b in n.battles.splitlines %}<li class="rounded-full bg-tint px-3 py-1 text-teal">{{ b }}</li>{% endfor %}</ul>{% endif %}
+  {% if n.battles_note %}<p class="mt-2 whitespace-pre-line leading-loose">{{ n.battles_note }}</p>{% endif %}</section>{% endif %}
 {% if n.bio %}<section class="card mt-4"><h2 class="font-bold">التعريف بالراوي</h2>
   <p class="mt-2 whitespace-pre-line leading-loose">{{ n.bio }}</p>
   {% if n.bio_source %}<p class="mt-3 text-sm text-navy/70">المصدر: {{ n.bio_source }}</p>{% endif %}</section>{% endif %}
-<h2 class="mb-2 mt-6 font-bold">أحاديثه</h2>
+{% if n.sources %}<section class="card mt-4"><h2 class="font-bold">المراجع</h2>
+  <div class="mt-2 break-words text-sm text-navy/70">{{ n.sources|urlize|linebreaksbr }}</div></section>{% endif %}
+{% if items %}<h2 class="mb-2 mt-6 font-bold">أحاديث في الموقع</h2>{% endif %}
 <ul class="space-y-2">
   {% for h in items %}<li><a class="card block hover:border-teal" href="{% url 'hadith_detail' h.kind h.number %}"><span class="text-sm text-teal">{{ h.get_kind_display }} <span class="num">{{ h.number }}</span></span> · {{ h.matn|truncatechars:70 }}</a></li>{% endfor %}
 </ul>

@@ -39,6 +39,7 @@
     <a class="side-link" href="{% url 'history' %}"{% if name == "history" %} aria-current="page"{% endif %}>السجل</a>
     <a class="side-link" href="{% url 'listen_home' %}"{% if name == "listen_home" %} aria-current="page"{% endif %}>صفحة الاستماع</a>
     <a class="side-link" href="{% url 'hadith_today' %}"{% if name == "hadith_today" %} aria-current="page"{% endif %}>حديث اليوم</a>
+    <a class="side-link" href="{% url 'narrator_list' %}">الرواة</a>
   </nav>
   {% endwith %}
   <form method="post" action="{% url 'logout' %}" class="mt-auto border-t border-white/15 pt-3">{% csrf_token %}

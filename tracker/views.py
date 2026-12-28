@@ -591,13 +591,18 @@ def hadith_detail(request, kind, number):
     return render(request, "tracker/hadith_detail.html", {"h": h, "prev": prev, "next": nxt})
 
 
+def _visible_narrator():
+    """Public once the owner publishes the biography, or once a published hadith cites the narrator."""
+    return Q(is_published=True) | Q(hadiths__is_published=True)
+
+
 def narrator_list(request):
-    rows = Narrator.objects.filter(hadiths__is_published=True).distinct()
+    rows = Narrator.objects.filter(_visible_narrator()).distinct()
     return render(request, "tracker/narrator_list.html", {"rows": rows})
 
 
 def narrator_detail(request, pk):
-    n = get_object_or_404(Narrator, pk=pk, hadiths__is_published=True)
+    n = get_object_or_404(Narrator.objects.filter(_visible_narrator()).distinct(), pk=pk)
     return render(request, "tracker/narrator_detail.html",
                   {"n": n, "items": n.hadiths.filter(is_published=True).order_by("kind", "number")})
 
